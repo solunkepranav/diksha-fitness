@@ -1,0 +1,46 @@
+# Diksha Studio — Physical Training & Client Transformation Platform
+
+Monochrome (strictly black, white, and grey) trainer portfolio, client transformation dashboard, and coach admin console built with Node.js (`node:http`), SQLite (`better-sqlite3`), Zod, GSAP + ScrollTrigger (Bang Motion), Chart.js, Web Push, and ExcelJS.
+
+---
+
+## Hosting Requirement (Important)
+This application stores encrypted health records, sessions, XP ledgers, and backups in **SQLite** under `DATA_DIR` (with WAL mode and `VACUUM INTO` backups).  
+**Deploy on a host with a persistent disk volume** such as **Render**, **Railway**, or **Fly.io** — **not** Vercel serverless (which has an ephemeral/read-only filesystem).
+
+---
+
+## Environment Setup
+Copy `.env.example` to `.env` and configure:
+- `DATA_DIR`: Persistent volume path (e.g., `/var/data` in production, `./data` locally).
+- `DATA_ENCRYPTION_KEY`: **Required in production** — 32-byte key (64 hex chars or 44-char base64) for AES-256-GCM medical record encryption.
+- `ADMIN_EMAIL` / `ADMIN_PASSWORD`: **Required in production** (password min 10 chars). Admin account is bootstrapped on first boot.
+- `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT`: For Web Push reminders (generated automatically in local dev if unset).
+- `RESEND_API_KEY` / `EMAIL_FROM`: For email fallback reminders.
+- `TRAINER_WHATSAPP`: Optional trainer WhatsApp number (`91...`) for the client profile deep link.
+- `SEED_DEMO=1`: Local development only — seeds sample demo stories tagged `SAMPLE STORY`. Leave unset (`0`) in production.
+
+Run locally:
+```bash
+npm install
+SEED_DEMO=1 ADMIN_EMAIL=diksha@dikshafit.com ADMIN_PASSWORD=StrongPassword#2026 npm start
+```
+
+Run full automated verification suite:
+```bash
+npm test
+```
+
+---
+
+## How Diksha Uses It (10-Step Guide)
+1. **Sign In as Admin**: Open the site, click **Sign In**, and enter your `ADMIN_EMAIL` and `ADMIN_PASSWORD`.
+2. **Review New Clients**: Open the **Client Roster**; check `NEEDS CLEARANCE` and `Review pace` / `Possible disengagement` flags.
+3. **Inspect Medical History**: Click **Inspect → Medical History Form** to review all 25+ intake fields and clinical alerts.
+4. **Set Goals & 4-Week / 8-Week Sessions**: Go to **4-Session Plan, Time & Clips**, customize each day, time, focus, and clip preset/URL, and save to generate 8 weeks of real dated sessions.
+5. **Generate Daily Gym Check-In Code**: Click **Generate Gym Check-In Code** in the verification queue and display it at the gym so clients can verify their own session.
+6. **Verify Sessions in One Tap**: Confirm online or pending-verification client sessions under **Today’s & Pending Sessions** to award +100 XP.
+7. **Check Reminder Logs & Nudge**: Open a client's **Reminders & Nudge** tab to see delivered push/email reminders or send an ad-hoc nudge.
+8. **Feature Client of the Week**: In **Consistency Board & Client of the Week**, feature any publicly consented client (`consent_public = true`).
+9. **Export One Excel File Per Client**: Click **Export .xlsx** on any client row (or inside their dossier) for an 8-sheet styled workbook (`FirstName_LastName_YYYY-MM-DD.xlsx`).
+10. **Batch Export Selected Clients**: Tick checkboxes in the roster and click **Export selected (.zip)** to download individual `.xlsx` files bundled in one archive.

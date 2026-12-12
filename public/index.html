@@ -3,7 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#000000" />
   <title>DIKSHA — Physical Training &amp; Client Transformation Studio</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="/icons/icon-192.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Syne:wght@600;700;800&display=swap" rel="stylesheet" />
@@ -13,8 +16,6 @@
   <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/ScrollTrigger.min.js" defer></script>
   <!-- Chart.js for monochrome client analytics -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js" defer></script>
-  <!-- SheetJS for real per-client .xlsx Excel generation -->
-  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js" defer></script>
 </head>
 <body>
   <!-- Directional SVG Motion Blur Filters (Bang Motion Technique §2) -->
@@ -53,43 +54,10 @@
       <div class="topbar-actions">
         <span class="session-pill hidden" id="topbar-user-pill"></span>
         <button class="btn-outline-sm hidden" id="topbar-logout-btn">Sign Out</button>
-        <button class="btn-solid-sm" id="topbar-demo-btn" title="Quickly explore Client or Admin portal">Quick Demo</button>
+        <button class="btn-solid-sm" data-view-target="auth" data-auth-tab="login" id="topbar-signin-btn">Sign In</button>
       </div>
     </div>
   </header>
-
-  <!-- Quick Demo Drawer Modal -->
-  <div class="modal-backdrop hidden" id="demo-modal">
-    <div class="modal-card">
-      <div class="modal-head">
-        <div>
-          <p class="mono-kicker">INSTANT PREVIEW ACCESS</p>
-          <h3>Explore Diksha’s Platform</h3>
-        </div>
-        <button class="icon-close" id="close-demo-modal" aria-label="Close modal">&times;</button>
-      </div>
-      <p class="modal-desc">
-        Jump straight into the live client experience (featuring the 85 kg &rarr; 69 kg transformation profile) or Diksha’s Admin Console with individual Excel export.
-      </p>
-      <div class="demo-grid">
-        <button class="demo-option" id="demo-login-client">
-          <span class="mono-tag">CLIENT PORTAL</span>
-          <strong>Ananya Sharma (85 &rarr; 69 kg)</strong>
-          <span>Today’s 07:00 AM session reminder, workout clip, checklist, weight chart &amp; badges.</span>
-        </button>
-        <button class="demo-option" id="demo-login-admin">
-          <span class="mono-tag">TRAINER ADMIN</span>
-          <strong>Diksha Verma (Coach Console)</strong>
-          <span>Inspect all client medical forms, assign weekly 4-session clips &amp; export individual .xlsx files.</span>
-        </button>
-        <button class="demo-option" id="demo-go-signup">
-          <span class="mono-tag">NEW CLIENT</span>
-          <strong>Medical Form Sign-Up</strong>
-          <span>Complete the full Medical History Review Form &amp; generate a personal Excel dossier.</span>
-        </button>
-      </div>
-    </div>
-  </div>
 
   <!-- Toast & Reminder Notification Stack -->
   <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
@@ -221,7 +189,7 @@
               </h2>
               <div class="bm-cta-row">
                 <button class="btn-solid-lg" data-view-target="auth" data-auth-tab="signup">Start Medical Intake &amp; Sign Up</button>
-                <button class="btn-outline-lg" id="hero-demo-trigger">Preview Client &amp; Admin Dashboards</button>
+                <button class="btn-outline-lg" data-view-target="auth" data-auth-tab="login">Client &amp; Coach Sign In</button>
               </div>
             </div>
           </div>
@@ -282,23 +250,17 @@
             </p>
           </div>
 
-          <div class="bento-portfolio">
-            <article class="bento-card dark-card span-2">
+          <div class="bento-portfolio" id="public-showcase-grid">
+            <article class="bento-card dark-card span-2" id="featured-showcase-card">
               <div class="bento-top">
-                <span class="mono-kicker">FLAGSHIP CLIENT TRANSFORMATION</span>
-                <span class="mono-badge">5 MONTHS</span>
+                <span class="mono-kicker">CONSENTED CLIENT TRANSFORMATION</span>
+                <span class="mono-badge" id="featured-sample-tag">SAMPLE STORY</span>
               </div>
-              <h3>Ananya S. — 85 kg down to 69 kg</h3>
-              <p>
-                By committing to 4 coached sessions per week with daily movement clips and checklist tracking, Ananya dropped 16 kg in 5 months and is now locking in her final 4 kg push to reach 65 kg.
+              <h3 id="featured-story-title">Client Stories &amp; Consistency Proof</h3>
+              <p id="featured-story-quote">
+                Real client transformations with explicit public consent appear here once published.
               </p>
-              <div class="mini-timeline">
-                <div class="mt-step"><span>Month 0</span><strong>85.0 kg</strong></div>
-                <div class="mt-step"><span>Month 2</span><strong>77.8 kg</strong></div>
-                <div class="mt-step"><span>Month 4</span><strong>71.2 kg</strong></div>
-                <div class="mt-step active"><span>Month 5</span><strong>69.0 kg</strong></div>
-                <div class="mt-step target"><span>Target</span><strong>65.0 kg</strong></div>
-              </div>
+              <div class="mini-timeline" id="featured-story-metrics"></div>
             </article>
 
             <article class="bento-card border-card">
@@ -338,7 +300,7 @@
             </div>
             <div class="cta-band-actions">
               <button class="btn-solid-light" data-view-target="auth" data-auth-tab="signup">Create Client Profile</button>
-              <button class="btn-outline-light" id="footer-demo-trigger">Open Demo Portal</button>
+              <button class="btn-outline-light" data-view-target="auth" data-auth-tab="login">Sign In</button>
             </div>
           </div>
 
@@ -385,23 +347,17 @@
           </form>
 
           <div class="card-panel dark-card">
-            <span class="mono-kicker">DEMO CREDENTIALS</span>
-            <h3>Instant Test Accounts</h3>
-            <p class="muted-light">Click any profile below to auto-fill and enter immediately.</p>
-            <div class="quick-creds">
-              <button type="button" class="cred-btn" data-email="ananya@dikshafit.com" data-pass="client123">
-                <strong>Client: Ananya Sharma</strong>
-                <span>85 kg &rarr; 69 kg (Target 65 kg) &middot; 5 months</span>
-              </button>
-              <button type="button" class="cred-btn" data-email="rohan@dikshafit.com" data-pass="client123">
-                <strong>Client: Rohan Kulkarni</strong>
-                <span>94 kg &rarr; 88 kg &middot; Medical Flags Demo</span>
-              </button>
-              <button type="button" class="cred-btn" data-email="diksha@dikshafit.com" data-pass="diksha123">
-                <strong>Admin: Diksha Verma</strong>
-                <span>Trainer Console + Individual Client .xlsx Export</span>
-              </button>
-            </div>
+            <span class="mono-kicker">ACCOUNT SECURITY</span>
+            <h3>Private Health Ledger</h3>
+            <p class="muted-light">
+              Sessions are stored in encrypted HttpOnly cookies with rate-limited login protection and AES-256-GCM encrypted medical records.
+            </p>
+            <p class="muted-light">
+              New clients start by completing the Medical History Review Form and explicit privacy consent.
+            </p>
+            <button type="button" class="btn-solid-light" data-auth-tab="signup" style="margin-top: 1rem;">
+              Create New Client Profile
+            </button>
           </div>
         </div>
       </div>
@@ -427,8 +383,8 @@
                 <input type="email" id="su-email" name="email" required placeholder="client@example.com" />
               </div>
               <div class="field">
-                <label for="su-password">Create Password *</label>
-                <input type="password" id="su-password" name="password" required minlength="4" placeholder="Min 4 characters" />
+                <label for="su-password">Create Password (Min 10 chars) *</label>
+                <input type="password" id="su-password" name="password" required minlength="10" placeholder="Min 10 characters" />
               </div>
               <div class="field">
                 <label for="su-primary-goal">Primary Fitness Goal *</label>
@@ -722,34 +678,40 @@
     </section>
   </main>
 
-  <!-- ==================== VIEW 3: CLIENT PERSONAL DASHBOARD ==================== -->
+  <!-- ==================== VIEW 3: CLIENT PERSONAL DASHBOARD (5 CALM TABS) ==================== -->
   <main id="view-client" class="view hidden">
-    <section class="dashboard-shell container">
-      <!-- Top Hero Summary + Gamification Progress -->
-      <div class="dash-hero">
-        <div class="dash-hero-left">
-          <span class="mono-kicker" id="cd-date-badge">TODAY</span>
-          <h1 class="dash-title" id="cd-welcome">Welcome back</h1>
-          <p class="dash-sub" id="cd-goal-summary">Goal: --</p>
+    <section class="dashboard-shell container client-app-shell">
+      <!-- Calm Header (Fewer labels, larger numbers) -->
+      <header class="client-header">
+        <div>
+          <span class="client-date" id="cd-date-badge">Today</span>
+          <h1 class="client-greeting" id="cd-welcome">Welcome back</h1>
+          <p class="client-subline" id="cd-goal-summary">Goal: --</p>
         </div>
-        <div class="dash-hero-stats">
-          <div class="kpi-tile">
-            <span class="mono-label">WEIGHT PROGRESS</span>
-            <strong id="cd-weight-kpi">-- &rarr; -- kg</strong>
-            <small id="cd-weight-lost">-- kg lost</small>
+        <div class="client-top-numbers">
+          <div class="big-stat">
+            <strong id="cd-streak-kpi">0 Days</strong>
+            <span>Streak</span>
           </div>
-          <div class="kpi-tile">
-            <span class="mono-label">STREAK &amp; LEVEL</span>
-            <strong id="cd-streak-kpi">-- Days</strong>
-            <small id="cd-xp-kpi">-- XP</small>
-          </div>
-          <div class="kpi-tile">
-            <span class="mono-label">WEEKLY SESSIONS</span>
+          <div class="big-stat">
             <strong id="cd-weekly-kpi">0 / 4</strong>
-            <small id="cd-next-time">Time: --</small>
+            <span>This Week</span>
+          </div>
+          <div class="big-stat">
+            <strong id="cd-weight-kpi">--</strong>
+            <span id="cd-weight-lost">Goal</span>
           </div>
         </div>
-      </div>
+      </header>
+
+      <!-- Desktop Client Tab Strip -->
+      <nav class="client-tabs-bar" aria-label="Client sections" id="client-desktop-tabs">
+        <button type="button" class="ctab-btn active" data-client-tab="today">Today</button>
+        <button type="button" class="ctab-btn" data-client-tab="progress">Progress</button>
+        <button type="button" class="ctab-btn" data-client-tab="trophies">Trophies</button>
+        <button type="button" class="ctab-btn" data-client-tab="leaderboard">Leaderboard</button>
+        <button type="button" class="ctab-btn" data-client-tab="profile">Profile &amp; Settings</button>
+      </nav>
 
       <!-- Neutral Clearance Notice (only when needs_clearance is true) -->
       <div class="clearance-notice hidden" id="cd-clearance-notice" role="status">
@@ -757,16 +719,84 @@
         <span>Diksha may ask for your doctor’s clearance before intense training.</span>
       </div>
 
-      <!-- Daily Quote Strip + Goal Progress Bars -->
-      <div class="dash-strip-grid">
-        <div class="card-panel compact-quote">
-          <span class="mono-kicker dark">TODAY’S MOTIVATION</span>
+      <!-- TAB 1: TODAY -->
+      <div class="client-pane" id="client-pane-today">
+        <div class="quote-calm-card">
           <p class="mini-quote" id="cd-daily-quote">“--”</p>
         </div>
-        <div class="card-panel progress-card">
+
+        <section class="session-hub card-panel dark-card" id="cd-session-hub">
+          <div class="session-hub-top">
+            <div>
+              <span class="status-pill" id="cd-today-status-pill">TODAY</span>
+              <h2 id="cd-today-focus">Today’s Session</h2>
+              <p class="muted-light" id="cd-today-notes">Follow today’s movement clip.</p>
+            </div>
+            <div class="session-time-box">
+              <span class="mono-label">SCHEDULED</span>
+              <strong id="cd-today-time">07:00 AM</strong>
+              <span class="mono-label" id="cd-today-duration">45 MIN</span>
+            </div>
+          </div>
+
+          <div class="session-hub-grid">
+            <div class="clip-player-box">
+              <div class="clip-header">
+                <span class="mono-label">Guided Clip</span>
+                <span class="mono-label" id="clip-active-name">Goblet Squats</span>
+              </div>
+              <div class="clip-stage" id="clip-stage">
+                <canvas id="workout-clip-canvas" width="560" height="300"></canvas>
+                <iframe id="workout-clip-iframe" class="hidden" title="Guided workout clip" allowfullscreen></iframe>
+                <video id="workout-clip-video" class="hidden" controls playsinline loop muted></video>
+                <div class="clip-overlay-cue" id="clip-cue-text">Chest proud, knees track toes.</div>
+              </div>
+              <div class="clip-controls-row" id="cd-exercise-buttons"></div>
+            </div>
+
+            <div class="session-actions-col">
+              <div class="today-primary-box">
+                <button class="btn-solid-light full-width" id="btn-start-warmup-clip">
+                  Start warm-up clip
+                </button>
+                <button type="button" class="quiet-reminder-row" id="btn-open-reminder-sheet">
+                  <span id="cd-reminder-summary">Reminders on &middot; 07:00 &middot; Push</span>
+                  <span>Settings &rarr;</span>
+                </button>
+              </div>
+
+              <div class="weekly-strip" id="cd-weekly-strip"></div>
+
+              <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+                <input type="text" id="client-checkin-code" placeholder="Gym check-in code (optional)" aria-label="Gym check-in code" style="padding:0.65rem; border:1px solid rgba(255,255,255,0.28); background:#000; color:#fff; flex:1;" />
+                <button class="btn-outline-light" id="btn-complete-today-session">
+                  I Trained Today
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <div class="card-panel">
+          <div class="panel-head">
+            <div>
+              <h3>Today’s Checklist</h3>
+            </div>
+            <span class="mono-badge dark-outline" id="cd-checklist-pct">0%</span>
+          </div>
+          <div class="mono-progress-bar small-mb">
+            <div class="mono-progress-fill" id="cd-checklist-fill" style="width: 0%"></div>
+          </div>
+          <ul class="checklist-items" id="cd-checklist-list"></ul>
+        </div>
+      </div>
+
+      <!-- TAB 2: PROGRESS -->
+      <div class="client-pane hidden" id="client-pane-progress">
+        <div class="card-panel progress-card" style="margin-bottom:1.25rem;">
           <div class="progress-head">
-            <span class="mono-kicker dark">TARGET WEIGHT PROGRESS BAR</span>
-            <strong id="cd-goal-pct">0%</strong>
+            <h3 style="margin:0;">Goal Progress</h3>
+            <strong style="font-size:1.5rem;" id="cd-goal-pct">0%</strong>
           </div>
           <div class="mono-progress-bar">
             <div class="mono-progress-fill" id="cd-goal-fill" style="width: 0%"></div>
@@ -777,125 +807,153 @@
             <span id="cd-target-lbl">Target: --</span>
           </div>
         </div>
-      </div>
 
-      <!-- TODAY'S SESSION REMINDER + WORKOUT CLIPS HUB -->
-      <section class="session-hub card-panel dark-card" id="cd-session-hub">
-        <div class="session-hub-top">
-          <div>
-            <span class="status-pill" id="cd-today-status-pill">TODAY IS A SESSION DAY</span>
-            <h2 id="cd-today-focus">Today’s Session Focus</h2>
-            <p class="muted-light" id="cd-today-notes">Trainer cue will appear here.</p>
-          </div>
-          <div class="session-time-box">
-            <span class="mono-label">SCHEDULED TIME</span>
-            <strong id="cd-today-time">07:00 AM</strong>
-            <span class="mono-label" id="cd-today-duration">50 MIN</span>
-          </div>
-        </div>
-
-        <div class="session-hub-grid">
-          <!-- Workout Clip Player -->
-          <div class="clip-player-box">
-            <div class="clip-header">
-              <span class="mono-kicker">TODAY’S GUIDED WORKOUT CLIP</span>
-              <span class="mono-label" id="clip-active-name">Goblet Squats</span>
+        <div class="dash-main-grid">
+          <div class="card-panel">
+            <div class="panel-head">
+              <h3>Measurements &amp; Trend</h3>
+              <form id="weight-log-form" class="inline-weight-form">
+                <input type="number" step="0.1" id="new-weight-input" placeholder="kg" aria-label="Weight in kg" required />
+                <input type="text" id="new-weight-note" placeholder="Note (optional)" aria-label="Measurement note" />
+                <button type="submit" class="btn-solid-sm">Log Measurement</button>
+              </form>
             </div>
-            <div class="clip-stage" id="clip-stage">
-              <canvas id="workout-clip-canvas" width="560" height="300"></canvas>
-              <iframe id="workout-clip-iframe" class="hidden" title="Guided workout clip" allowfullscreen></iframe>
-              <video id="workout-clip-video" class="hidden" controls playsinline loop muted></video>
-              <div class="clip-overlay-cue" id="clip-cue-text">Chest proud, knees track toes.</div>
+            <div class="chart-wrap">
+              <canvas id="cd-weight-chart" aria-label="Client weight progress chart compared to target weight"></canvas>
             </div>
-            <div class="clip-controls-row" id="cd-exercise-buttons"></div>
           </div>
 
-          <!-- Today's Exercises + Smart Reminders -->
-          <div class="session-actions-col">
-            <div class="reminder-panel">
-              <span class="mono-kicker">SESSION REMINDERS (ZERO MISSED DAYS)</span>
-              <p class="muted-light">Receive today’s workout focus, exact session time, and clip reminder directly.</p>
-              <div class="reminder-btns">
-                <button class="btn-solid-light" id="btn-test-reminder">Trigger Live Reminder</button>
-                <button class="btn-outline-light" id="btn-enable-notif">Enable Browser Alerts</button>
-                <button class="btn-outline-light" id="btn-download-ics">Add Weekly .ICS Calendar</button>
-                <button class="btn-outline-light" id="btn-copy-wa-reminder">Copy WhatsApp Reminder</button>
-              </div>
+          <div class="card-panel">
+            <div class="panel-head">
+              <h3>Streak Calendar</h3>
+              <span class="mono-badge dark-outline" id="cd-rest-token-pill">Rest token available</span>
             </div>
-
-            <div class="weekly-strip" id="cd-weekly-strip"></div>
-
-            <button class="btn-solid-light full-width" id="btn-complete-today-session">
-              Mark Today’s Session Complete (+80 XP)
-            </button>
+            <p class="muted-text" style="margin-top:0;">42-day consistency log (filled = active, hatched = rest token).</p>
+            <div class="streak-heatmap" id="cd-streak-heatmap" aria-label="42-day consistency streak calendar"></div>
           </div>
-        </div>
-      </section>
-
-      <!-- CHARTS + DAILY CHECKLIST + WEIGHT LOG -->
-      <div class="dash-main-grid">
-        <!-- Weight Trajectory & Weekly Adherence Charts -->
-        <div class="card-panel">
-          <div class="panel-head">
-            <div>
-              <span class="mono-kicker dark">PROGRESS ANALYTICS</span>
-              <h3>Weight Trajectory vs Target</h3>
-            </div>
-            <form id="weight-log-form" class="inline-weight-form">
-              <input type="number" step="0.1" id="new-weight-input" placeholder="kg" required />
-              <input type="text" id="new-weight-note" placeholder="Note (optional)" />
-              <button type="submit" class="btn-solid-sm">Log Weight</button>
-            </form>
-          </div>
-          <div class="chart-wrap">
-            <canvas id="cd-weight-chart" aria-label="Client weight progress chart compared to target weight"></canvas>
-          </div>
-        </div>
-
-        <!-- Interactive Daily Checklist -->
-        <div class="card-panel">
-          <div class="panel-head">
-            <div>
-              <span class="mono-kicker dark">DAILY ACCOUNTABILITY</span>
-              <h3>Today’s Checklist</h3>
-            </div>
-            <span class="mono-badge" id="cd-checklist-pct">0%</span>
-          </div>
-          <div class="mono-progress-bar small-mb">
-            <div class="mono-progress-fill" id="cd-checklist-fill" style="width: 0%"></div>
-          </div>
-          <ul class="checklist-items" id="cd-checklist-list"></ul>
         </div>
       </div>
 
-      <!-- GAMIFICATION BADGES + PERSONAL EXCEL & MEDICAL SUMMARY -->
-      <div class="dash-main-grid">
+      <!-- TAB 3: TROPHIES -->
+      <div class="client-pane hidden" id="client-pane-trophies">
+        <div class="card-panel" style="margin-bottom:1.25rem;">
+          <div class="progress-head">
+            <div>
+              <h3 style="margin:0;" id="cd-xp-kpi">Level 1 · Starter</h3>
+              <p class="muted-text" style="margin:0.25rem 0 0;" id="cd-next-time">Consistency builds every tier.</p>
+            </div>
+            <button type="button" class="btn-solid-sm" id="btn-open-trophy-room">Full Trophy Room (<span id="cd-badges-count">0/48</span>)</button>
+          </div>
+          <div class="mono-progress-bar" style="margin-top:0.85rem;">
+            <div class="mono-progress-fill" id="cd-xp-bar-fill" style="width: 0%"></div>
+          </div>
+        </div>
+
         <div class="card-panel">
           <div class="panel-head">
-            <div>
-              <span class="mono-kicker dark">GAMIFICATION VAULT</span>
-              <h3>Milestones &amp; Badges</h3>
-            </div>
-            <span class="mono-badge" id="cd-badges-count">0 / 9 UNLOCKED</span>
+            <h3>Recent Unlocks</h3>
           </div>
           <div class="badges-grid" id="cd-badges-grid"></div>
         </div>
+      </div>
 
-        <div class="card-panel">
-          <div class="panel-head">
-            <div>
-              <span class="mono-kicker dark">PERSONAL RECORD &amp; PRIVACY CONTROLS</span>
-              <h3>Your Profile &amp; Data Rights</h3>
+      <!-- TAB 4: LEADERBOARD & CHALLENGES -->
+      <div class="client-pane hidden" id="client-pane-leaderboard">
+        <div class="dash-main-grid" id="cd-community-grid">
+          <div class="card-panel">
+            <div class="panel-head">
+              <div>
+                <h3>Consistency Leaderboard</h3>
+              </div>
+              <span class="mono-badge dark-outline" id="cd-league-pill">Starter League</span>
+            </div>
+
+            <div class="lb-controls">
+              <div class="trophy-filters" id="cd-lb-boards">
+                <button type="button" class="tab-btn active" data-lb-board="week">This Week</button>
+                <button type="button" class="tab-btn" data-lb-board="month">This Month</button>
+                <button type="button" class="tab-btn" data-lb-board="all_xp">All-Time XP</button>
+                <button type="button" class="tab-btn" data-lb-board="streak">Streak</button>
+              </div>
+              <select id="cd-lb-league-filter" aria-label="Filter league" style="border:1px solid #000; padding:0.4rem;">
+                <option value="all">All Leagues</option>
+                <option value="Starter">Starter</option>
+                <option value="Regular">Regular</option>
+                <option value="Elite">Elite</option>
+              </select>
+            </div>
+
+            <p class="mono-label dark" id="cd-lb-summary" style="margin:0.75rem 0;"></p>
+            <div class="table-scroll">
+              <table class="roster-table">
+                <thead>
+                  <tr><th>Rank</th><th>Member</th><th>League</th><th>Score</th><th>Trend</th></tr>
+                </thead>
+                <tbody id="cd-lb-tbody"></tbody>
+              </table>
             </div>
           </div>
-          <div id="cd-medical-summary" class="med-summary-grid"></div>
-          <div class="dpdp-actions">
-            <button class="btn-outline-lg" id="cd-download-my-data">Download My Data (JSON)</button>
-            <button class="btn-solid-lg" id="cd-delete-my-account">Delete My Account</button>
+
+          <div class="card-panel">
+            <div class="panel-head">
+              <h3>Weekly &amp; Squad Challenges</h3>
+            </div>
+            <div id="cd-challenges-list" class="challenges-stack"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 5: PROFILE & SETTINGS -->
+      <div class="client-pane hidden" id="client-pane-profile">
+        <div class="dash-main-grid">
+          <div class="card-panel">
+            <div class="panel-head">
+              <h3>Privacy &amp; Leaderboard Controls</h3>
+            </div>
+            <label class="consent-check" style="margin-bottom:0.85rem;">
+              <input type="checkbox" id="cd-hide-weights-toggle" />
+              <span>Hide weight numbers on my dashboard (show % progress only)</span>
+            </label>
+            <div class="lb-optin-bar">
+              <label class="consent-check">
+                <input type="checkbox" id="cd-lb-optin" />
+                <span>Show me on the leaderboard (Consistency Score only, never weights)</span>
+              </label>
+              <div style="display:flex; gap:0.5rem; flex-wrap:wrap; margin-top:0.5rem;">
+                <input type="text" id="cd-lb-alias" placeholder="Display alias (e.g. IronMaya)" maxlength="24" style="border:1px solid #000; padding:0.45rem 0.65rem;" />
+                <button type="button" class="btn-solid-sm" id="cd-lb-save-alias">Save Alias</button>
+                <button type="button" class="btn-outline-lg" id="cd-lb-leave" style="padding:0.45rem 0.75rem;">Leave Leaderboard</button>
+              </div>
+            </div>
+            <div id="cd-pwa-install-banner" class="pwa-banner hidden">
+              <span>Install Diksha Studio for offline clips and lock-screen session reminders.</span>
+              <button type="button" class="btn-solid-sm" id="btn-install-pwa">Install App</button>
+            </div>
+          </div>
+
+          <div class="card-panel">
+            <div class="panel-head">
+              <h3>Medical Profile &amp; Data Rights</h3>
+            </div>
+            <div id="cd-medical-summary" class="med-summary-grid"></div>
+            <div class="dpdp-actions">
+              <a href="#" id="cd-wa-link" class="btn-outline-lg hidden" target="_blank" rel="noopener noreferrer">Message Diksha</a>
+              <button class="btn-outline-lg" id="cd-download-my-data">Download My Data (JSON)</button>
+              <button class="btn-solid-lg" id="cd-delete-my-account">Delete My Account</button>
+            </div>
           </div>
         </div>
       </div>
     </section>
+
+    <!-- Mobile Fixed Bottom Tab Bar -->
+    <nav class="mobile-bottom-tabs" aria-label="Mobile client navigation" id="client-mobile-tabs">
+      <button type="button" class="mbt-btn active" data-client-tab="today">Today</button>
+      <button type="button" class="mbt-btn" data-client-tab="progress">Progress</button>
+      <button type="button" class="mbt-btn" data-client-tab="trophies">Trophies</button>
+      <button type="button" class="mbt-btn" data-client-tab="leaderboard">Ranks</button>
+      <button type="button" class="mbt-btn" data-client-tab="profile">Profile</button>
+    </nav>
   </main>
 
   <!-- ==================== VIEW 4: DIKSHA ADMIN DASHBOARD ==================== -->
@@ -926,6 +984,21 @@
         </div>
       </div>
 
+      <!-- Today's Sessions & Verification Queue -->
+      <div class="card-panel" style="margin-bottom: 1.25rem;">
+        <div class="panel-head">
+          <div>
+            <span class="mono-kicker dark">ANTI-CHEAT VERIFICATION</span>
+            <h3>Today’s &amp; Pending Sessions</h3>
+          </div>
+          <div style="display:flex; gap:0.6rem; align-items:center; flex-wrap:wrap;">
+            <span class="mono-badge dark-outline hidden" id="ad-checkin-code-display">CODE: ------</span>
+            <button type="button" class="btn-solid-sm" id="ad-gen-checkin-code-btn">Generate Gym Check-In Code</button>
+          </div>
+        </div>
+        <div id="ad-verification-queue" class="med-summary-grid"></div>
+      </div>
+
       <!-- Search & Client Table -->
       <div class="card-panel">
         <div class="panel-head">
@@ -933,12 +1006,16 @@
             <span class="mono-kicker dark">ALL CLIENTS</span>
             <h3>Individual Client Records (Per-Client Excel Export)</h3>
           </div>
-          <input type="search" id="ad-search-input" class="search-input" placeholder="Search client by name, goal, or email..." />
+          <div style="display:flex; gap:0.6rem; align-items:center; flex-wrap:wrap;">
+            <input type="search" id="ad-search-input" class="search-input" placeholder="Search client by name, goal, or email..." />
+            <button type="button" class="btn-solid-sm" id="ad-export-selected-zip">Export selected (.zip)</button>
+          </div>
         </div>
         <div class="table-scroll">
           <table class="roster-table">
             <thead>
               <tr>
+                <th><input type="checkbox" id="ad-select-all" aria-label="Select all clients" /></th>
                 <th>Client</th>
                 <th>Goal</th>
                 <th>Start &rarr; Current / Target</th>
@@ -948,6 +1025,24 @@
               </tr>
             </thead>
             <tbody id="ad-roster-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Admin Consistency Rankings & Client of the Week -->
+      <div class="card-panel" style="margin-bottom: 1.25rem;">
+        <div class="panel-head">
+          <div>
+            <span class="mono-kicker dark">COACH CONSISTENCY RANKINGS</span>
+            <h3>Consistency Board &amp; Client of the Week</h3>
+          </div>
+        </div>
+        <div class="table-scroll">
+          <table class="roster-table">
+            <thead>
+              <tr><th>Client</th><th>Consistency (0–100)</th><th>Streak</th><th>Status</th><th>Action</th></tr>
+            </thead>
+            <tbody id="ad-lb-tbody"></tbody>
           </table>
         </div>
       </div>
@@ -969,6 +1064,7 @@
           <button class="tab-btn active" data-inspector-tab="overview">Overview &amp; Weight Chart</button>
           <button class="tab-btn" data-inspector-tab="medical">Medical History Form (All Fields)</button>
           <button class="tab-btn" data-inspector-tab="schedule">4-Session Plan, Time &amp; Clips</button>
+          <button class="tab-btn" data-inspector-tab="reminders">Reminders &amp; Nudge</button>
         </div>
 
         <!-- Tab 1: Overview -->
@@ -1004,12 +1100,167 @@
           <div id="ad-schedule-editor" class="schedule-editor-grid"></div>
           <div style="margin-top: 1.25rem; display: flex; gap: 0.75rem; flex-wrap: wrap;">
             <button class="btn-solid-lg" id="ad-save-schedule-btn">Save Client Session Plan &amp; Clips</button>
-            <button class="btn-outline-lg" id="ad-preview-reminder-btn">Preview Client Session Reminder</button>
           </div>
+        </div>
+
+        <!-- Tab 4: Reminder Log & Ad-hoc Nudge -->
+        <div class="inspector-pane hidden" id="ins-pane-reminders">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:1rem; flex-wrap:wrap; margin-bottom:1rem;">
+            <p class="muted-text" style="margin:0;">Quiet reminder delivery log and manual coach nudge.</p>
+            <div style="display:flex; gap:0.5rem; align-items:center;">
+              <select id="ad-nudge-kind" style="border:1px solid #000; padding:0.5rem;">
+                <option value="session_morning">Session Morning Reminder</option>
+                <option value="session_pre">Pre-Session Reminder</option>
+                <option value="missed_followup">Missed Follow-Up</option>
+                <option value="rest_day">Rest-Day Clip</option>
+              </select>
+              <button type="button" class="btn-solid-sm" id="ad-send-nudge-btn">Send nudge now</button>
+            </div>
+          </div>
+          <div id="ad-reminder-log-list" class="med-summary-grid"></div>
         </div>
       </div>
     </section>
   </main>
+
+  <!-- Reminder Settings Sheet Modal -->
+  <div class="modal-backdrop hidden" id="reminder-sheet-modal" role="dialog" aria-modal="true" aria-labelledby="rem-sheet-title">
+    <div class="modal-card light-modal">
+      <div class="modal-head">
+        <div>
+          <p class="mono-kicker dark">REMINDER SETTINGS</p>
+          <h3 id="rem-sheet-title">Quiet Session Alerts</h3>
+        </div>
+        <button type="button" class="icon-close dark-close" id="close-reminder-sheet" aria-label="Close reminder settings">&times;</button>
+      </div>
+      <form id="reminder-prefs-form" class="rem-sheet-form">
+        <label class="consent-check">
+          <input type="checkbox" id="rem-push-enabled" />
+          <span>Web Push notifications (lock-screen alerts with one-tap clip link)</span>
+        </label>
+        <label class="consent-check">
+          <input type="checkbox" id="rem-email-enabled" />
+          <span>Email fallback if push is off</span>
+        </label>
+        <div class="form-grid-3">
+          <div class="field">
+            <label for="rem-morning-time">Morning time</label>
+            <input type="time" id="rem-morning-time" value="07:00" />
+          </div>
+          <div class="field">
+            <label for="rem-pre-min">Pre-session alert</label>
+            <select id="rem-pre-min">
+              <option value="30">30 min before</option>
+              <option value="60" selected>60 min before</option>
+              <option value="120">120 min before</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="rem-quiet-start">Quiet hours start</label>
+            <input type="time" id="rem-quiet-start" value="22:00" />
+          </div>
+          <div class="field">
+            <label for="rem-quiet-end">Quiet hours end</label>
+            <input type="time" id="rem-quiet-end" value="06:00" />
+          </div>
+        </div>
+        <label class="consent-check">
+          <input type="checkbox" id="rem-rest-nudge" />
+          <span>Rest-day 12-min mobility clip at morning time</span>
+        </label>
+        <label class="consent-check">
+          <input type="checkbox" id="rem-streak-nudge" />
+          <span>8 PM streak-save nudge (only when streak &ge; 3 &amp; nothing logged)</span>
+        </label>
+
+        <div id="ios-pwa-guide" class="ios-guide hidden">
+          <strong>iPhone / iPad Push Guide:</strong> Tap Share &rarr; <em>Add to Home Screen</em>, then open Diksha Studio from your Home Screen to enable push alerts.
+        </div>
+
+        <div class="rem-sheet-actions">
+          <a id="btn-add-to-calendar" class="btn-outline-lg" href="#" download="diksha-sessions.ics">Add to calendar</a>
+          <button type="submit" class="btn-solid-lg">Save Reminder Settings</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Full-Screen Monochrome Level-Up Overlay -->
+  <div class="levelup-overlay hidden" id="level-up-overlay" role="dialog" aria-modal="true" aria-labelledby="lu-level-name">
+    <div class="levelup-card">
+      <span class="mono-kicker">LEVEL UNLOCKED</span>
+      <div class="levelup-num" id="lu-level-num">LEVEL 2</div>
+      <h2 class="levelup-name" id="lu-level-name">MOVER</h2>
+      <div class="levelup-ink-bar"><div class="levelup-ink-fill"></div></div>
+      <div class="levelup-actions">
+        <button type="button" class="btn-outline-light" id="lu-share-btn">Share</button>
+        <button type="button" class="btn-solid-light" id="lu-close-btn">Continue</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Trophy Room Modal (48 Badges Grouped by Category + Filter + Sort) -->
+  <div class="modal-backdrop hidden" id="trophy-room-modal" role="dialog" aria-modal="true" aria-labelledby="tr-title">
+    <div class="modal-card light-modal trophy-modal">
+      <div class="modal-head">
+        <div>
+          <p class="mono-kicker dark">MONOCHROME TROPHY ROOM</p>
+          <h3 id="tr-title">Badges &amp; Milestones</h3>
+        </div>
+        <button type="button" class="icon-close dark-close" id="close-trophy-room" aria-label="Close trophy room">&times;</button>
+      </div>
+      <div class="trophy-toolbar">
+        <div class="trophy-filters" id="tr-filters">
+          <button type="button" class="tab-btn active" data-tr-filter="all">All</button>
+          <button type="button" class="tab-btn" data-tr-filter="earned">Earned</button>
+          <button type="button" class="tab-btn" data-tr-filter="progress">In Progress</button>
+          <button type="button" class="tab-btn" data-tr-filter="locked">Locked</button>
+        </div>
+        <select id="tr-sort" aria-label="Sort badges" style="border:1px solid #000; padding:0.5rem;">
+          <option value="default">Sort: Category</option>
+          <option value="tier">Sort: Tier (High–Low)</option>
+          <option value="progress">Sort: Progress %</option>
+          <option value="recent">Sort: Recently Earned</option>
+        </select>
+      </div>
+      <div id="tr-categories-container" class="trophy-categories"></div>
+    </div>
+  </div>
+
+  <!-- Badge Detail Modal -->
+  <div class="modal-backdrop hidden" id="badge-detail-modal" role="dialog" aria-modal="true" aria-labelledby="bd-name">
+    <div class="modal-card light-modal" style="width:min(480px,94vw); text-align:center;">
+      <div class="modal-head">
+        <span class="mono-kicker dark" id="bd-category">CATEGORY</span>
+        <button type="button" class="icon-close dark-close" id="close-badge-detail" aria-label="Close badge detail">&times;</button>
+      </div>
+      <div id="bd-artwork" class="bd-artwork-wrap"></div>
+      <h3 id="bd-name" style="font-family:var(--font-display); font-size:1.75rem; margin:0.75rem 0 0.35rem;">Badge Name</h3>
+      <p id="bd-desc" class="muted-text"></p>
+      <div class="med-kv" style="margin:1rem 0; text-align:left;">
+        <span id="bd-how-label">HOW TO EARN</span>
+        <strong id="bd-progress-text">0 / 1</strong>
+      </div>
+      <div class="mono-progress-bar" style="margin-bottom:1.25rem;">
+        <div class="mono-progress-fill" id="bd-progress-fill" style="width:0%"></div>
+      </div>
+      <button type="button" class="btn-solid-lg full-width" id="bd-share-btn">Share my win (1080&times;1350 PNG)</button>
+    </div>
+  </div>
+
+  <!-- Badge Unlock Animation Overlay (600ms ink sweep) -->
+  <div class="levelup-overlay hidden" id="badge-unlock-overlay" role="dialog" aria-modal="true" aria-labelledby="bu-name">
+    <div class="levelup-card">
+      <span class="mono-kicker">BADGE UNLOCKED</span>
+      <div id="bu-svg-wrap" class="bu-svg-wrap"></div>
+      <h2 class="levelup-name" id="bu-name" style="font-size:clamp(2rem,6vw,3.5rem);">BADGE</h2>
+      <p id="bu-desc" class="muted-light" style="margin-bottom:1.5rem;"></p>
+      <div class="levelup-actions">
+        <button type="button" class="btn-outline-light" id="bu-share-btn">Share my win</button>
+        <button type="button" class="btn-solid-light" id="bu-close-btn">Continue</button>
+      </div>
+    </div>
+  </div>
 
   <!-- Health Disclaimer Footer -->
   <footer class="site-footer">
@@ -1019,7 +1270,7 @@
     </div>
   </footer>
 
-  <script src="/excel.js" defer></script>
+  <script src="/share-card.js" defer></script>
   <script src="/motion.js" defer></script>
   <script src="/app.js" defer></script>
 </body>

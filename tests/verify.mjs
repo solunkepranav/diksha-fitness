@@ -1,168 +1,1335 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import vm from 'node:vm';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
+const ExcelJS = require('exceljs');
+const JSZip = require('jszip');
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const { server, computeBadges, evaluateMedicalClearance, buildFourDaySplitIncludingToday } = require('../server.js');
+const { createApp } = require('../server.js');
+const {
+  rebuildGamification,
+  levelFor,
+  computeStreak,
+  weeklyProgress,
+  awardXp,
+  closeWeeklyGoals,
+  computeSafetyFlags,
+  BADGE_CATALOG,
+  recalculateLeaderboards,
+} = require('../lib/gamification');
+const { markPastSessionsMissed, generateUpcomingSessions } = require('../db/repositories/sessionsRepo.js');
+const { importLegacyJsonIfPresent } = require('../db/import-legacy.js');
+const { isWithinQuietHours, buildReminderCopy, evaluateDueReminders } = require('../lib/reminders/scheduler.js');
+const { buildSessionsIcs } = require('../lib/reminders/ics.js');
+const { localDateTimeToUtcIso, getUserLocalDate } = require('../lib/time.js');
+
+function makeTempDir(prefix) {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function extractCookies(setCookieHeaders = []) {
+  const jar = {};
+  for (const raw of setCookieHeaders) {
+    const [pair] = String(raw).split(';');
+    const idx = pair.indexOf('=');
+    if (idx > 0) {
+      jar[pair.slice(0, idx).trim()] = decodeURIComponent(pair.slice(idx + 1).trim());
+    }
+  }
+  return jar;
+}
+
+function cookieHeader(jar) {
+  return Object.entries(jar)
+    .map(([k, v]) => `${k}=${encodeURIComponent(v)}`)
+    .join('; ');
+}
 
 async function runTests() {
-  // 1. Quotes >= 120
+  // 0. Quotes >= 120
   const quotes = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'data', 'quotes.json'), 'utf8'));
-  assert.ok(Array.isArray(quotes) && quotes.length >= 120, `Expected >=120 quotes, got ${quotes.length}`);
+  assert.ok(Array.isArray(quotes) && quotes.length >= 120, 'Expected >=120 quotes');
 
-  // 2. Medical clearance flag rules
-  assert.equal(evaluateMedicalClearance({ highBloodPressure: 'Yes' }).needsClearance, true);
-  assert.equal(evaluateMedicalClearance({ pregnant: 'Yes' }).needsClearance, true);
-  assert.equal(evaluateMedicalClearance({ diabetes: 'Yes' }).needsClearance, true);
-  assert.equal(evaluateMedicalClearance({ underDoctorsCare: 'Yes' }).needsClearance, true);
-  assert.equal(evaluateMedicalClearance({ stressTestResult: 'Abnormal' }).needsClearance, true);
-  assert.equal(evaluateMedicalClearance({ familyHeartAttack: 'Yes' }).needsClearance, true);
-  assert.equal(evaluateMedicalClearance({ familyStroke: 'Yes' }).needsClearance, true);
-  assert.equal(evaluateMedicalClearance({ highBloodPressure: 'No', diabetes: 'No' }).needsClearance, false);
+  // 1. Production mode must fail if ADMIN_EMAIL/ADMIN_PASSWORD/DATA_ENCRYPTION_KEY are unset
+  {
+    const prevEnv = { ...process.env };
+    const prodDir = makeTempDir('diksha-prod-');
+    try {
+      process.env.NODE_ENV = 'production';
+      delete process.env.ADMIN_EMAIL;
+      delete process.env.ADMIN_PASSWORD;
+      delete process.env.DATA_ENCRYPTION_KEY;
+      assert.throws(() => createApp({ dataDir: prodDir }), /must be set in production/i);
+    } finally {
+      process.env = prevEnv;
+      fs.rmSync(prodDir, { recursive: true, force: true });
+    }
+  }
 
-  // 3. Gamification badges + 4-day split
-  const split = buildFourDaySplitIncludingToday('07:00 AM');
-  assert.equal(split.length, 4);
-  const badges = computeBadges({
-    goals: { startingWeight: 85, currentWeight: 69, targetWeight: 65, weeklySessionsTarget: 4 },
-    gamification: { totalSessionsCompleted: 20, weeklySessionsCompleted: 4, streakDays: 14 },
-    dailyChecklist: [{ done: true }],
-  });
-  const unlockedIds = badges.filter((b) => b.unlocked).map((b) => b.id);
-  assert.ok(unlockedIds.includes('loss-15'), 'Expected -15 kg milestone unlocked');
-  assert.ok(unlockedIds.includes('week-warrior'), 'Expected 4/4 weekly lock unlocked');
-  assert.ok(unlockedIds.includes('checklist-sweep'), 'Expected checklist sweep unlocked');
+  // 2. Without SEED_DEMO=1: zero demo accounts and zero sample showcase stories
+  {
+    const prevSeed = process.env.SEED_DEMO;
+    const prevAdminEmail = process.env.ADMIN_EMAIL;
+    const prevAdminPass = process.env.ADMIN_PASSWORD;
+    const prevKey = process.env.DATA_ENCRYPTION_KEY;
+    const cleanDir = makeTempDir('diksha-noseed-');
+    process.env.SEED_DEMO = '0';
+    process.env.ADMIN_EMAIL = 'coach@example.com';
+    process.env.ADMIN_PASSWORD = 'StrongAdminPassword!123';
+    process.env.DATA_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
-  // 4. Start ephemeral server on random port for HTTP + RLS + DPDP + Admin Excel checks
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address();
-  const base = `http://127.0.0.1:${port}`;
+    const app = createApp({ dataDir: cleanDir });
+    await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
+    const { port } = app.server.address();
+    const base = `http://127.0.0.1:${port}`;
 
-  try {
-    const req = async (p, opts = {}) => {
-      const r = await fetch(base + p, {
-        ...opts,
-        headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+    try {
+      const userCount = app.db.prepare("SELECT COUNT(*) AS cnt FROM users WHERE role = 'client'").get();
+      assert.equal(userCount.cnt, 0, 'No demo clients should exist when SEED_DEMO=0');
+
+      const pubRes = await fetch(`${base}/api/public/showcase`);
+      assert.equal(pubRes.status, 200);
+      const pubJson = await pubRes.json();
+      assert.equal(pubJson.transformations.length, 0);
+
+      // Security headers check
+      assert.equal(pubRes.headers.get('x-content-type-options'), 'nosniff');
+      assert.equal(pubRes.headers.get('x-frame-options'), 'DENY');
+      assert.ok(pubRes.headers.get('content-security-policy'));
+
+      // Signup password < 10 chars fails 400
+      const shortPassRes = await fetch(`${base}/api/auth/signup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: 'short@example.com',
+          password: 'short',
+          consentAccepted: true,
+          goals: { startingWeight: 80, targetWeight: 70 },
+          medical: {
+            name: 'Short Pass',
+            telephone: '9999999999',
+            dob: '1995-05-10',
+            height: '165 cm',
+            emergencyContact: 'Relative',
+            relationship: 'Sibling',
+            address: 'Pune',
+            phone: '8888888888',
+          },
+        }),
       });
-      const d = await r.json().catch(() => ({}));
-      return { status: r.status, headers: r.headers, data: d };
-    };
+      assert.equal(shortPassRes.status, 400);
 
-    // Quote API
-    const qRes = await req('/api/quote');
-    assert.equal(qRes.status, 200);
-    assert.ok(qRes.data.totalQuotes >= 120);
+      // Valid signup (Client A)
+      const signupA = await fetch(`${base}/api/auth/signup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: 'alice@example.com',
+          password: 'AliceSecurePassword#1',
+          consentAccepted: true,
+          consentPublic: true,
+          timezone: 'Asia/Kolkata',
+          goals: { primaryGoal: 'Strength', startingWeight: 80, targetWeight: 70, weeklySessionsTarget: 4, preferredTime: '07:00 AM' },
+          medical: {
+            name: 'Alice Wonder',
+            telephone: '9999999991',
+            dob: '1995-05-10',
+            height: '165 cm',
+            emergencyContact: 'Secret Contact Person',
+            relationship: 'Mother',
+            address: 'Pune',
+            phone: '8888888881',
+            highBloodPressure: 'Yes',
+          },
+        }),
+      });
+      assert.equal(signupA.status, 201);
+      const cookiesA = extractCookies(signupA.headers.getSetCookie());
+      assert.ok(cookiesA.diksha_session, 'HttpOnly session cookie must be set');
+      assert.ok(cookiesA.diksha_csrf, 'CSRF cookie must be set');
+      const rawSetCookie = signupA.headers.getSetCookie().join('; ');
+      assert.match(rawSetCookie, /HttpOnly/i);
+      assert.match(rawSetCookie, /SameSite=Lax/i);
 
-    // Public showcase respects consentPublic
-    const pubRes = await req('/api/public/showcase');
-    assert.equal(pubRes.status, 200);
-    assert.equal(pubRes.data.transformations.length, 1);
+      const aliceData = await signupA.json();
+      assert.equal(aliceData.token, undefined, 'Raw session token must not be returned in JSON body');
+      const alice = aliceData.user;
+      assert.equal(alice.needsClearance, true);
+      assert.ok(alice.medicalFlags.includes('High Blood Pressure'));
+      assert.ok(Number(alice.medical.age) >= 30);
+      assert.ok(alice.sessions.length >= 20, 'Should generate ~8 weeks of dated sessions');
 
-    // Signup without consent must fail 400
-    const noConsent = await req('/api/auth/signup', {
-      method: 'POST',
-      body: JSON.stringify({
-        email: 'noconsent@example.com',
-        password: 'password123',
-        consentAccepted: false,
-        medical: { name: 'No Consent' },
-      }),
-    });
-    assert.equal(noConsent.status, 400);
+      // AES-256-GCM encryption check: raw SQLite medical_enc does NOT contain plaintext
+      const rawProfile = app.db.prepare('SELECT medical_enc FROM client_profiles WHERE user_id = ?').get(alice.id);
+      assert.equal(rawProfile.medical_enc.includes('Secret Contact Person'), false);
 
-    // Signup with consent succeeds + triggers needsClearance when high BP
-    const tempEmail = `verify_${Date.now()}@example.com`;
-    const signup = await req('/api/auth/signup', {
-      method: 'POST',
-      body: JSON.stringify({
-        email: tempEmail,
-        password: 'password123',
-        consentAccepted: true,
-        consentPublic: false,
-        goals: { primaryGoal: 'Strength', startingWeight: 78, targetWeight: 68, weeklySessionsTarget: 4, preferredTime: '07:00 AM' },
-        medical: {
-          name: 'Verify Client',
-          telephone: '9999999999',
-          dob: '1994-03-10',
-          age: '32',
-          height: '165 cm',
-          weight: '78 kg',
-          emergencyContact: 'Parent',
-          relationship: 'Mother',
-          address: 'Pune',
-          phone: '8888888888',
-          highBloodPressure: 'Yes',
+      // CSRF protection: mutating route without X-CSRF-Token returns 403
+      const noCsrf = await fetch(`${base}/api/clients/${alice.id}/measurements`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(cookiesA) },
+        body: JSON.stringify({ weight: 79.2 }),
+      });
+      assert.equal(noCsrf.status, 403);
+
+      // Client CANNOT edit server-owned fields (startingWeight, targetWeight, weeklySessionsTarget, gamification)
+      const tamperAttempt = await fetch(`${base}/api/clients/${alice.id}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookieHeader(cookiesA),
+          'X-CSRF-Token': cookiesA.diksha_csrf,
         },
-      }),
-    });
-    assert.equal(signup.status, 201);
-    assert.equal(signup.data.user.needsClearance, true);
-    const clientToken = signup.data.token;
-    const clientId = signup.data.user.id;
+        body: JSON.stringify({ goals: { startingWeight: 150, targetWeight: 50 } }),
+      });
+      assert.equal(tamperAttempt.status, 400);
 
-    // Client RLS: cannot read Ananya's record
-    const rlsOther = await req('/api/clients/client-ananya', {
-      headers: { Authorization: `Bearer ${clientToken}` },
-    });
-    assert.equal(rlsOther.status, 403);
+      // Reserved display_alias rejected; valid alias saved; medical update creates version 2
+      const reservedAlias = await fetch(`${base}/api/clients/${alice.id}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookieHeader(cookiesA),
+          'X-CSRF-Token': cookiesA.diksha_csrf,
+        },
+        body: JSON.stringify({ displayAlias: 'Diksha' }),
+      });
+      assert.equal(reservedAlias.status, 400);
 
-    // Non-admin requesting admin Excel export -> 403 Forbidden
-    const nonAdminExcel = await req(`/api/admin/clients/${clientId}/excel`, {
-      headers: { Authorization: `Bearer ${clientToken}` },
-    });
-    assert.equal(nonAdminExcel.status, 403);
+      const validSelfUpdate = await fetch(`${base}/api/clients/${alice.id}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookieHeader(cookiesA),
+          'X-CSRF-Token': cookiesA.diksha_csrf,
+        },
+        body: JSON.stringify({
+          displayAlias: 'AliceStrong',
+          publicQuote: 'Consistency works.',
+          medical: { highStressLevel: 'Yes' },
+        }),
+      });
+      assert.equal(validSelfUpdate.status, 200);
+      const medVersions = app.db
+        .prepare('SELECT version_num FROM medical_history_versions WHERE client_id = ? ORDER BY version_num ASC')
+        .all(alice.id);
+      assert.deepEqual(medVersions.map((v) => v.version_num), [1, 2]);
 
-    // Admin login & admin Excel endpoint -> 200 + Cache-Control: no-store
-    const adminLogin = await req('/api/auth/login', {
-      method: 'POST',
-      body: JSON.stringify({ email: 'diksha@dikshafit.com', password: 'diksha123' }),
-    });
-    assert.equal(adminLogin.status, 200);
-    const adminExcel = await req(`/api/admin/clients/${clientId}/excel`, {
-      headers: { Authorization: `Bearer ${adminLogin.data.token}` },
-    });
-    assert.equal(adminExcel.status, 200);
-    assert.equal(adminExcel.headers.get('cache-control'), 'no-store');
+      // Public showcase must NOT contain weightLog
+      const pubAfter = await (await fetch(`${base}/api/public/showcase`)).json();
+      assert.equal(pubAfter.transformations.length, 1);
+      assert.equal(pubAfter.transformations[0].sample, false);
+      assert.equal(pubAfter.transformations[0].weightLog, undefined);
+      assert.equal(pubAfter.transformations[0].firstNameInitial, 'Alice W.');
 
-    // Verify Excel 8-sheet builder from public/excel.js
-    const sandbox = { window: {} };
-    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'public', 'excel.js'), 'utf8'), sandbox);
-    const sheets = sandbox.window.DikshaExcel.buildClientSheetsData(adminExcel.data.client);
-    const expectedSheets = [
-      'Profile_Consent',
-      'Medical_History',
-      'Goals_Status',
-      'Measurements_Log',
-      'Weekly_Sessions',
-      'Workout_Clips',
-      'Daily_Checklist',
-      'Gamification_Badges',
-    ];
-    assert.deepEqual(Object.keys(sheets), expectedSheets);
-    for (const s of expectedSheets) {
-      assert.ok(sheets[s].length >= 2, `Sheet ${s} should have rows`);
+      // Checklist toggle + deterministic ref_id + reversal + rebuildGamification() cache == rebuild
+      const toggleOn = await fetch(`${base}/api/clients/${alice.id}/checklist/toggle`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookieHeader(cookiesA),
+          'X-CSRF-Token': cookiesA.diksha_csrf,
+        },
+        body: JSON.stringify({ itemId: 'chk-water' }),
+      });
+      assert.equal(toggleOn.status, 200);
+      const afterOn = (await toggleOn.json()).client;
+      assert.equal(afterOn.gamification.xp, 110);
+
+      const toggleOff = await fetch(`${base}/api/clients/${alice.id}/checklist/toggle`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookieHeader(cookiesA),
+          'X-CSRF-Token': cookiesA.diksha_csrf,
+        },
+        body: JSON.stringify({ itemId: 'chk-water' }),
+      });
+      assert.equal(toggleOff.status, 200);
+      const afterOff = (await toggleOff.json()).client;
+      assert.equal(afterOff.gamification.xp, 100);
+
+      const xpReasons = app.db
+        .prepare('SELECT reason, ref_id, amount FROM xp_events WHERE client_id = ? ORDER BY created_at ASC')
+        .all(alice.id);
+      assert.ok(xpReasons.some((x) => x.reason === 'checklist_item' && x.ref_id.startsWith('checklist:chk-water:')));
+      assert.ok(xpReasons.some((x) => x.reason === 'checklist_reverse' && x.amount === -10));
+
+      const rebuilt = rebuildGamification(app.db, alice.id);
+      const cachedRow = app.db
+        .prepare('SELECT xp_total, level_num, streak_current, streak_best FROM client_profiles WHERE user_id = ?')
+        .get(alice.id);
+      assert.equal(cachedRow.xp_total, rebuilt.xpTotal);
+      assert.equal(cachedRow.level_num, rebuilt.levelNum);
+      assert.equal(cachedRow.streak_current, rebuilt.streakCurrent);
+      assert.equal(cachedRow.streak_best, rebuilt.streakBest);
+
+      // Measurement logs update derived currentWeight
+      const measRes = await fetch(`${base}/api/clients/${alice.id}/measurements`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookieHeader(cookiesA),
+          'X-CSRF-Token': cookiesA.diksha_csrf,
+        },
+        body: JSON.stringify({ weight: 78.5, note: 'Week 2' }),
+      });
+      assert.equal(measRes.status, 200);
+      const afterMeas = (await measRes.json()).client;
+      assert.equal(afterMeas.goals.currentWeight, 78.5);
+
+      // Login rate limit: 5 fails -> 6th blocked with 429
+      for (let i = 0; i < 5; i++) {
+        const fail = await fetch(`${base}/api/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: 'alice@example.com', password: 'WrongPassword123' }),
+        });
+        assert.equal(fail.status, 401);
+      }
+      const locked = await fetch(`${base}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'alice@example.com', password: 'AliceSecurePassword#1' }),
+      });
+      assert.equal(locked.status, 429);
+
+      // Admin login via ADMIN_EMAIL / ADMIN_PASSWORD env + session reschedule + check-in code + Excel + audit log
+      const adminLogin = await fetch(`${base}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'coach@example.com', password: 'StrongAdminPassword!123' }),
+      });
+      assert.equal(adminLogin.status, 200);
+      const adminCookies = extractCookies(adminLogin.headers.getSetCookie());
+
+      const regen = await fetch(`${base}/api/admin/checkin-codes/regenerate`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookieHeader(adminCookies),
+          'X-CSRF-Token': adminCookies.diksha_csrf,
+        },
+        body: JSON.stringify({ sessionId: alice.sessions[0].id, ttlMinutes: 60 }),
+      });
+      assert.equal(regen.status, 201);
+      const { code } = await regen.json();
+      assert.match(code, /^\d{6}$/);
+
+      // Client completes session with gym check-in code (+100 XP)
+      const completeSess = await fetch(`${base}/api/clients/${alice.id}/sessions/${alice.sessions[0].id}/complete`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookieHeader(cookiesA),
+          'X-CSRF-Token': cookiesA.diksha_csrf,
+        },
+        body: JSON.stringify({ checkinCode: code }),
+      });
+      assert.equal(completeSess.status, 200);
+
+      // Admin reschedules session 2 -> creates linked rescheduled_to_id
+      const s2 = alice.sessions[1];
+      const newIso = new Date(new Date(s2.startsAt).getTime() + 3600 * 1000).toISOString();
+      const resched = await fetch(`${base}/api/admin/sessions/${s2.id}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookieHeader(adminCookies),
+          'X-CSRF-Token': adminCookies.diksha_csrf,
+        },
+        body: JSON.stringify({ startsAt: newIso }),
+      });
+      assert.equal(resched.status, 200);
+      const reschedRow = (await resched.json()).session;
+      assert.equal(reschedRow.status, 'rescheduled');
+      assert.ok(reschedRow.rescheduled_to_id);
+
+      // Nightly missed session job
+      const futureCutoff = new Date(Date.now() + 30 * 86400 * 1000);
+      const missedChanges = markPastSessionsMissed(app.db, futureCutoff);
+      assert.ok(missedChanges > 0);
+
+      // Non-admin Excel request -> 403; Admin Excel request -> 200 + Cache-Control: no-store
+      const clientExcelBlocked = await fetch(`${base}/api/admin/clients/${alice.id}/excel`, {
+        headers: { Cookie: cookieHeader(cookiesA) },
+      });
+      assert.equal(clientExcelBlocked.status, 403);
+
+      // Re-check chk-steps so Checklist matrix includes a checkmark row
+      await fetch(`${base}/api/clients/${alice.id}/checklist/toggle`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookieHeader(cookiesA),
+          'X-CSRF-Token': cookiesA.diksha_csrf,
+        },
+        body: JSON.stringify({ itemId: 'chk-steps' }),
+      });
+
+      const adminExcel = await fetch(`${base}/api/admin/clients/${alice.id}/excel`, {
+        headers: { Cookie: cookieHeader(adminCookies) },
+      });
+      assert.equal(adminExcel.status, 200);
+      assert.equal(adminExcel.headers.get('cache-control'), 'no-store');
+      assert.match(adminExcel.headers.get('content-type') || '', /spreadsheetml\.sheet/);
+
+      const xlsxBuf = Buffer.from(await adminExcel.arrayBuffer());
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(xlsxBuf);
+      const expectedSheetNames = [
+        'Summary',
+        'Medical History',
+        'Goals',
+        'Measurements',
+        'Sessions',
+        'Checklist',
+        'Gamification',
+        'Trainer Notes',
+      ];
+      assert.deepEqual(wb.worksheets.map((ws) => ws.name), expectedSheetNames);
+      for (const ws of wb.worksheets) {
+        assert.ok(ws.rowCount >= 2, `Sheet ${ws.name} must have header + data rows`);
+        const headerCell = ws.getRow(1).getCell(1);
+        assert.equal(headerCell.fill?.fgColor?.argb, 'FF000000');
+        assert.equal(headerCell.font?.bold, true);
+        assert.equal(headerCell.font?.color?.argb, 'FFFFFFFF');
+        assert.equal(ws.views?.[0]?.ySplit, 1);
+      }
+      // Verify Measurements sheet uses real Date & numeric cells
+      const measRow2 = wb.getWorksheet('Measurements').getRow(2);
+      assert.ok(measRow2.getCell(1).value instanceof Date);
+      assert.equal(typeof measRow2.getCell(2).value, 'number');
+
+      // Zip export check (admin-only)
+      const zipBlocked = await fetch(`${base}/api/admin/export/all`, { headers: { Cookie: cookieHeader(cookiesA) } });
+      assert.equal(zipBlocked.status, 403);
+      const zipRes = await fetch(`${base}/api/admin/export/all`, { headers: { Cookie: cookieHeader(adminCookies) } });
+      assert.equal(zipRes.status, 200);
+      assert.equal(zipRes.headers.get('cache-control'), 'no-store');
+      const zip = await JSZip.loadAsync(Buffer.from(await zipRes.arrayBuffer()));
+      const zipFiles = Object.keys(zip.files);
+      assert.equal(zipFiles.length, 1);
+      assert.match(zipFiles[0], /^Alice_Wonder_\d{4}-\d{2}-\d{2}\.xlsx$/);
+
+      // Verify SheetJS is removed from index.html and public/excel.js is deleted
+      const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+      assert.equal(indexHtml.includes('xlsx.full.min.js'), false);
+      assert.equal(fs.existsSync(path.join(__dirname, '..', 'public', 'excel.js')), false);
+
+      // Account deletion requires currentPassword; wrong password -> 403; right password -> deletes + wipes public showcase
+      const badDel = await fetch(`${base}/api/clients/${alice.id}`, {
+        method: 'DELETE',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookieHeader(cookiesA),
+          'X-CSRF-Token': cookiesA.diksha_csrf,
+        },
+        body: JSON.stringify({ currentPassword: 'Wrong' }),
+      });
+      assert.equal(badDel.status, 403);
+
+      const goodDel = await fetch(`${base}/api/clients/${alice.id}`, {
+        method: 'DELETE',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookieHeader(cookiesA),
+          'X-CSRF-Token': cookiesA.diksha_csrf,
+        },
+        body: JSON.stringify({ currentPassword: 'AliceSecurePassword#1' }),
+      });
+      assert.equal(goodDel.status, 200);
+
+      const pubAfterDelete = await (await fetch(`${base}/api/public/showcase`)).json();
+      assert.equal(pubAfterDelete.transformations.length, 0);
+
+      const auditRows = app.db.prepare('SELECT action FROM audit_log').all().map((a) => a.action);
+      assert.ok(auditRows.includes('ADMIN_EXPORT_EXCEL'));
+      assert.ok(auditRows.includes('ACCOUNT_DELETE'));
+
+      // VACUUM INTO backup test
+      const backupFile = app.backupDatabase();
+      assert.ok(fs.existsSync(backupFile) && fs.statSync(backupFile).size > 0);
+    } finally {
+      app.server.close();
+      app.db.close();
+      fs.rmSync(cleanDir, { recursive: true, force: true });
+      process.env.SEED_DEMO = prevSeed;
+      process.env.ADMIN_EMAIL = prevAdminEmail;
+      process.env.ADMIN_PASSWORD = prevAdminPass;
+      process.env.DATA_ENCRYPTION_KEY = prevKey;
+    }
+  }
+
+  // 3. Legacy db.json importer skips demo accounts & passwordHashes and forces password reset
+  {
+    const prevKey = process.env.DATA_ENCRYPTION_KEY;
+    const prevSeed = process.env.SEED_DEMO;
+    const impDir = makeTempDir('diksha-import-');
+    process.env.SEED_DEMO = '0';
+    process.env.DATA_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+
+    fs.writeFileSync(
+      path.join(impDir, 'db.json'),
+      JSON.stringify({
+        clients: [
+          { id: 'client-ananya', email: 'ananya@dikshafit.com', passwordHash: 'oldhash' },
+          {
+            id: 'client-real-1',
+            email: 'realuser@example.com',
+            passwordHash: 'legacy-salt:legacy-hash',
+            medical: { name: 'Real User', dob: '1992-01-01', telephone: '9876543210', height: '170 cm', emergencyContact: 'EC', relationship: 'Spouse', address: 'Pune', phone: '9876543211' },
+            goals: { startingWeight: 75, currentWeight: 72, targetWeight: 68, weeklySessionsTarget: 4 },
+            weightLog: [{ date: '2026-10-01', weight: 75 }, { date: '2026-11-01', weight: 72 }],
+          },
+        ],
+      })
+    );
+
+    const app = createApp({ dataDir: impDir });
+    try {
+      const demo = app.db.prepare('SELECT id FROM users WHERE email = ?').get('ananya@dikshafit.com');
+      assert.equal(demo, undefined, 'Seeded demo account must be skipped by legacy importer');
+
+      const imported = app.db.prepare('SELECT * FROM users WHERE email = ?').get('realuser@example.com');
+      assert.ok(imported);
+      assert.equal(imported.must_reset_password, 1);
+      assert.notEqual(imported.password_hash, 'legacy-salt:legacy-hash');
+
+      const resetRow = app.db.prepare('SELECT * FROM password_resets WHERE user_id = ?').get(imported.id);
+      assert.ok(resetRow, 'Imported client must receive a password reset record');
+      assert.ok(fs.existsSync(path.join(impDir, 'db.json.migrated')));
+    } finally {
+      app.server.close();
+      app.db.close();
+      fs.rmSync(impDir, { recursive: true, force: true });
+      process.env.DATA_ENCRYPTION_KEY = prevKey;
+      process.env.SEED_DEMO = prevSeed;
+    }
+  }
+
+  // 4. SEED_DEMO=1 creates sample stories flagged sample: true
+  {
+    const prevSeed = process.env.SEED_DEMO;
+    const prevKey = process.env.DATA_ENCRYPTION_KEY;
+    const seedDir = makeTempDir('diksha-seed-');
+    process.env.SEED_DEMO = '1';
+    process.env.DATA_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+
+    const app = createApp({ dataDir: seedDir });
+    await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
+    const { port } = app.server.address();
+    try {
+      const pubRes = await (await fetch(`http://127.0.0.1:${port}/api/public/showcase`)).json();
+      assert.equal(pubRes.transformations.length, 1);
+      assert.equal(pubRes.transformations[0].sample, true);
+      assert.equal(pubRes.transformations[0].weightLog, undefined);
+    } finally {
+      app.server.close();
+      app.db.close();
+      fs.rmSync(seedDir, { recursive: true, force: true });
+      process.env.SEED_DEMO = prevSeed;
+      process.env.DATA_ENCRYPTION_KEY = prevKey;
+    }
+  }
+
+  // 5. Phase 1: Reminders (quiet hours, timezone math, dedupe, copy, missed_followup only when scheduled, .ics, PWA, dev trigger)
+  {
+    assert.equal(isWithinQuietHours('23:30', '22:00', '06:00'), true);
+    assert.equal(isWithinQuietHours('04:15', '22:00', '06:00'), true);
+    assert.equal(isWithinQuietHours('07:00', '22:00', '06:00'), false);
+    assert.equal(isWithinQuietHours('21:59', '22:00', '06:00'), false);
+
+    // UI declutter check
+    const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+    assert.ok(html.includes('Start warm-up clip'));
+    assert.ok(html.includes('Add to calendar'));
+    assert.equal(html.includes('Trigger Live Reminder'), false);
+    assert.equal(html.includes('Enable Browser Alerts'), false);
+    assert.equal(html.includes('Copy WhatsApp Reminder'), false);
+
+    const prevEnv = { ...process.env };
+    const remDir = makeTempDir('diksha-rem-');
+    process.env.SEED_DEMO = '0';
+    process.env.ADMIN_EMAIL = 'coach@example.com';
+    process.env.ADMIN_PASSWORD = 'StrongAdminPassword!123';
+    process.env.DATA_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+
+    const app = createApp({ dataDir: remDir, disableScheduler: true });
+    await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
+    const { port } = app.server.address();
+    const base = `http://127.0.0.1:${port}`;
+
+    try {
+      // PWA static files
+      assert.equal((await fetch(`${base}/manifest.webmanifest`)).status, 200);
+      assert.equal((await fetch(`${base}/service-worker.js`)).status, 200);
+
+      // Sign up a client in Asia/Kolkata
+      const signup = await fetch(`${base}/api/auth/signup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: 'remclient@example.com',
+          password: 'RemClientPassword#1',
+          consentAccepted: true,
+          timezone: 'Asia/Kolkata',
+          goals: { startingWeight: 72, targetWeight: 64, weeklySessionsTarget: 4, preferredTime: '06:30 PM' },
+          medical: {
+            name: 'Riya Patel',
+            telephone: '9999999900',
+            dob: '1996-01-15',
+            height: '162 cm',
+            emergencyContact: 'Dev Patel',
+            relationship: 'Brother',
+            address: 'Pune',
+            phone: '8888888800',
+          },
+        }),
+      });
+      assert.equal(signup.status, 201);
+      const cookies = extractCookies(signup.headers.getSetCookie());
+      const client = (await signup.json()).user;
+
+      // Subscribe push & update reminder preferences
+      const vapidRes = await fetch(`${base}/api/push/vapid-public-key`, { headers: { Cookie: cookieHeader(cookies) } });
+      assert.equal(vapidRes.status, 200);
+      assert.ok((await vapidRes.json()).publicKey);
+
+      const subRes = await fetch(`${base}/api/push/subscribe`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookieHeader(cookies),
+          'X-CSRF-Token': cookies.diksha_csrf,
+        },
+        body: JSON.stringify({
+          endpoint: 'https://push.example.test/sub/1',
+          keys: { p256dh: 'BOr7xTestKey1234567890', auth: 'AuthSecret123' },
+        }),
+      });
+      assert.equal(subRes.status, 201);
+
+      const prefRes = await fetch(`${base}/api/clients/${client.id}/reminder-preferences`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookieHeader(cookies),
+          'X-CSRF-Token': cookies.diksha_csrf,
+        },
+        body: JSON.stringify({
+          morningTime: '07:00',
+          preSessionMin: 60,
+          restDayNudge: true,
+          quietStart: '22:00',
+          quietEnd: '06:00',
+        }),
+      });
+      assert.equal(prefRes.status, 200);
+
+      // Verify RRULE-free .ics output
+      const icsRes = await fetch(`${base}/api/clients/${client.id}/calendar.ics`, {
+        headers: { Cookie: cookieHeader(cookies) },
+      });
+      assert.equal(icsRes.status, 200);
+      const icsBody = await icsRes.text();
+      assert.ok(icsBody.includes('BEGIN:VEVENT'));
+      assert.ok(icsBody.includes('DTSTART;TZID=Asia/Kolkata:'));
+      assert.ok(icsBody.includes('BEGIN:VALARM'));
+      assert.equal(icsBody.includes('RRULE:'), false, '.ics must be RRULE-free list of real dated sessions');
+
+      // Scheduler tests with deterministic mocked push sender
+      const sentCalls = [];
+      const mockAdapters = {
+        quote: { text: 'Steady reps build calm strength.' },
+        sendPush: async (_sub, payload) => {
+          sentCalls.push({ channel: 'push', ...payload });
+          return { ok: true };
+        },
+        sendEmail: async (payload) => {
+          sentCalls.push({ channel: 'email', ...payload });
+          return { ok: true };
+        },
+      };
+
+      const firstSess = client.sessions[0];
+      const sessDate = firstSess.localDate;
+      // 07:00 IST == 01:30 UTC on sessDate -> triggers session_morning
+      const morningUtc = new Date(localDateTimeToUtcIso(sessDate, '07:00 AM', 'Asia/Kolkata'));
+      await evaluateDueReminders(app.db, morningUtc, mockAdapters);
+      assert.equal(sentCalls.length, 1);
+      assert.match(sentCalls[0].title, /^Today .* · /);
+      assert.match(sentCalls[0].body, /Tap for your warm-up clip\./);
+
+      // Dedupe: calling again in same window sends nothing
+      await evaluateDueReminders(app.db, new Date(morningUtc.getTime() + 60 * 1000), mockAdapters);
+      assert.equal(sentCalls.length, 1);
+
+      // Pre-session (60 min before start)
+      const preUtc = new Date(new Date(firstSess.startsAt).getTime() - 60 * 60 * 1000);
+      await evaluateDueReminders(app.db, preUtc, mockAdapters);
+      assert.equal(sentCalls.length, 2);
+      assert.equal(sentCalls[1].title, 'Session in 1 hour');
+
+      // Missed follow-up (2h after start while still 'scheduled')
+      const missedUtc = new Date(new Date(firstSess.startsAt).getTime() + 2 * 3600 * 1000 + 60 * 1000);
+      await evaluateDueReminders(app.db, missedUtc, mockAdapters);
+      assert.equal(sentCalls.length, 3);
+      assert.equal(sentCalls[2].title, 'We missed you today');
+
+      // Missed follow-up MUST NOT send if session is completed
+      const secondSess = client.sessions[1];
+      app.db.prepare("UPDATE sessions SET status = 'completed' WHERE id = ?").run(secondSess.id);
+      const s2MissedUtc = new Date(new Date(secondSess.startsAt).getTime() + 2 * 3600 * 1000 + 60 * 1000);
+      await evaluateDueReminders(app.db, s2MissedUtc, mockAdapters);
+      assert.equal(sentCalls.length, 3, 'Completed session must not trigger missed_followup');
+
+      // Find a non-session day within next 7 days and test rest_day touch at 07:00 IST
+      const sessDates = new Set(client.sessions.map((s) => s.localDate));
+      let restDate = null;
+      for (let i = 1; i <= 7; i++) {
+        const candidate = getUserLocalDate('Asia/Kolkata', new Date(Date.now() + i * 86400 * 1000));
+        if (!sessDates.has(candidate)) {
+          restDate = candidate;
+          break;
+        }
+      }
+      if (restDate) {
+        const restMorningUtc = new Date(localDateTimeToUtcIso(restDate, '07:00 AM', 'Asia/Kolkata'));
+        await evaluateDueReminders(app.db, restMorningUtc, mockAdapters);
+        assert.equal(sentCalls.length, 4);
+        assert.equal(sentCalls[3].title, 'Rest-day move · 12 min');
+      }
+
+      // Dev trigger works in dev, disabled in production
+      const devTrig = await fetch(`${base}/api/dev/trigger-reminder?user=${client.id}&kind=streak_save`);
+      assert.equal(devTrig.status, 200);
+      process.env.NODE_ENV = 'production';
+      const prodTrig = await fetch(`${base}/api/dev/trigger-reminder?user=${client.id}&kind=streak_save`);
+      assert.equal(prodTrig.status, 404);
+      process.env.NODE_ENV = 'development';
+
+      // Admin reminder log & send nudge
+      const adminLogin = await fetch(`${base}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'coach@example.com', password: 'StrongAdminPassword!123' }),
+      });
+      const adminCookies = extractCookies(adminLogin.headers.getSetCookie());
+      const logRes = await fetch(`${base}/api/admin/clients/${client.id}/reminders`, {
+        headers: { Cookie: cookieHeader(adminCookies) },
+      });
+      assert.equal(logRes.status, 200);
+      assert.ok((await logRes.json()).reminders.length >= 3);
+    } finally {
+      app.server.close();
+      app.db.close();
+      fs.rmSync(remDir, { recursive: true, force: true });
+      process.env = prevEnv;
+    }
+  }
+
+  // 6. Phase 2: Gamification engine (levels, 250/day XP cap, comeback, rest token streak, Monday weekly reset, anti-cheat, safety flags)
+  {
+    assert.equal(levelFor(0).name, 'Starter');
+    assert.equal(levelFor(250).name, 'Mover');
+    assert.equal(levelFor(600).name, 'Regular');
+    assert.equal(levelFor(1200).name, 'Builder');
+    assert.equal(levelFor(15000).name, 'Icon');
+
+    // Streak without vs with Rest Token
+    const noGap = computeStreak(
+      [
+        { activity_date: '2026-12-08', had_checklist: 1 },
+        { activity_date: '2026-12-09', had_checklist: 1 },
+        { activity_date: '2026-12-10', had_session: 1 },
+      ],
+      '2026-12-10',
+      'Asia/Kolkata'
+    );
+    assert.equal(noGap.streakCurrent, 3);
+    assert.equal(noGap.restTokenAvailable, true);
+
+    // 1-day gap inside same Mon-Sun week -> auto-bridged by Rest Token
+    const oneGap = computeStreak(
+      [
+        { activity_date: '2026-12-08', had_checklist: 1 }, // Tue
+        // Wed 2026-12-09 missed -> bridged by rest token
+        { activity_date: '2026-12-10', had_checklist: 1 }, // Thu
+      ],
+      '2026-12-10',
+      'Asia/Kolkata'
+    );
+    assert.equal(oneGap.streakCurrent, 3);
+    assert.equal(oneGap.restTokenUsedThisWeek, true);
+
+    // 2-day gap in same week -> resets streak
+    const twoGap = computeStreak(
+      [
+        { activity_date: '2026-12-07', had_checklist: 1 }, // Mon
+        // Tue + Wed missed
+        { activity_date: '2026-12-10', had_checklist: 1 }, // Thu
+      ],
+      '2026-12-10',
+      'Asia/Kolkata'
+    );
+    assert.equal(twoGap.streakCurrent, 1);
+
+    // Weekly reset on Monday in IST (Sunday session does NOT count on Monday)
+    const sundaySess = [{ localDate: '2026-12-06', status: 'completed' }];
+    const monCheck = weeklyProgress(sundaySess, 'Asia/Kolkata', new Date('2026-12-07T06:00:00Z'), 4);
+    assert.equal(monCheck.completed, 0, 'Weekly counter must reset on Monday IST');
+
+    // Safety flags
+    const paceFlags = computeSafetyFlags(
+      {
+        measurements: [
+          { date: '2026-10-01', weight: 90 },
+          { date: '2026-11-05', weight: 82 }, // 8 kg in 5 weeks (>1 kg/wk)
+        ],
+        lastActiveDate: '2026-11-20',
+        joinedAt: '2026-10-01',
+        timezone: 'Asia/Kolkata',
+      },
+      new Date('2026-12-12T06:00:00Z')
+    );
+    assert.ok(paceFlags.includes('Review pace'));
+    assert.ok(paceFlags.includes('Possible disengagement'));
+
+    // Integration: anti-cheat, daily 250 XP cap, clip >=80%, comeback, weekly goal close, admin verification
+    const prevEnv = { ...process.env };
+    const gamDir = makeTempDir('diksha-gam-');
+    process.env.SEED_DEMO = '0';
+    process.env.ADMIN_EMAIL = 'coach@example.com';
+    process.env.ADMIN_PASSWORD = 'StrongAdminPassword!123';
+    process.env.DATA_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+
+    const app = createApp({ dataDir: gamDir, disableScheduler: true });
+    await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
+    const { port } = app.server.address();
+    const base = `http://127.0.0.1:${port}`;
+
+    try {
+      const signup = await fetch(`${base}/api/auth/signup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: 'gam@example.com',
+          password: 'GamClientPassword#1',
+          consentAccepted: true,
+          timezone: 'Asia/Kolkata',
+          goals: { startingWeight: 80, targetWeight: 70, weeklySessionsTarget: 4, preferredTime: '07:00 AM' },
+          medical: {
+            name: 'Gam Client',
+            telephone: '9999999911',
+            dob: '1994-07-01',
+            height: '168 cm',
+            emergencyContact: 'EC',
+            relationship: 'Friend',
+            address: 'Pune',
+            phone: '8888888811',
+          },
+        }),
+      });
+      const cookies = extractCookies(signup.headers.getSetCookie());
+      const client = (await signup.json()).user;
+      assert.equal(client.safetyFlags, undefined, 'safetyFlags must never be exposed to client');
+
+      // Anti-cheat: tapping complete without check-in code yields 0 XP & pending_verification
+      const noCodeRes = await fetch(`${base}/api/clients/${client.id}/sessions/${client.sessions[0].id}/complete`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookieHeader(cookies),
+          'X-CSRF-Token': cookies.diksha_csrf,
+        },
+        body: JSON.stringify({}),
+      });
+      const noCodeData = await noCodeRes.json();
+      assert.equal(noCodeData.session.status, 'pending_verification');
+      assert.equal(noCodeData.client.gamification.xp, 100);
+
+      // Clip < 80% awards 0 XP; >= 80% awards 30 XP once/day
+      const clipLow = await fetch(`${base}/api/clients/${client.id}/clips/watched`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookieHeader(cookies),
+          'X-CSRF-Token': cookies.diksha_csrf,
+        },
+        body: JSON.stringify({ percent: 50 }),
+      });
+      assert.equal((await clipLow.json()).awarded, 0);
+
+      const clipFull = await fetch(`${base}/api/clients/${client.id}/clips/watched`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookieHeader(cookies),
+          'X-CSRF-Token': cookies.diksha_csrf,
+        },
+        body: JSON.stringify({ percent: 95 }),
+      });
+      assert.equal((await clipFull.json()).awarded, 30);
+
+      const clipDup = await fetch(`${base}/api/clients/${client.id}/clips/watched`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookieHeader(cookies),
+          'X-CSRF-Token': cookies.diksha_csrf,
+        },
+        body: JSON.stringify({ percent: 100 }),
+      });
+      assert.equal((await clipDup.json()).awarded, 0);
+
+      // Admin verifies pending session (+100 XP) -> crosses 250 XP? (100+30+100=230) + measurement (+25) -> crosses 250 (Level 2 Mover)!
+      const adminLogin = await fetch(`${base}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'coach@example.com', password: 'StrongAdminPassword!123' }),
+      });
+      const adminCookies = extractCookies(adminLogin.headers.getSetCookie());
+
+      const queueRes = await fetch(`${base}/api/admin/sessions/verification-queue`, {
+        headers: { Cookie: cookieHeader(adminCookies) },
+      });
+      assert.equal(queueRes.status, 200);
+      assert.ok((await queueRes.json()).sessions.some((s) => s.id === client.sessions[0].id));
+
+      await fetch(`${base}/api/admin/sessions/${client.sessions[0].id}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookieHeader(adminCookies),
+          'X-CSRF-Token': adminCookies.diksha_csrf,
+        },
+        body: JSON.stringify({ status: 'completed' }),
+      });
+
+      const measLvl = await fetch(`${base}/api/clients/${client.id}/measurements`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookieHeader(cookies),
+          'X-CSRF-Token': cookies.diksha_csrf,
+        },
+        body: JSON.stringify({ weight: 79.4 }),
+      });
+      const measData = await measLvl.json();
+      assert.equal(measData.levelUp.to, 2);
+      assert.equal(measData.levelUp.levelName, 'Mover');
+
+      // Daily XP cap test (cannot exceed 250 XP on same day)
+      const capTry = awardXp(app.db, client.id, {
+        amount: 200,
+        reason: 'bonus_test',
+        refId: 'cap-test-1',
+        eventDate: getUserLocalDate('Asia/Kolkata'),
+      });
+      assert.equal(capTry.awarded, 0, 'Daily cap of 250 XP must block further XP today');
+
+      // Hide weight numbers toggle
+      const hideRes = await fetch(`${base}/api/clients/${client.id}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookieHeader(cookies),
+          'X-CSRF-Token': cookies.diksha_csrf,
+        },
+        body: JSON.stringify({ hideWeightNumbers: true }),
+      });
+      assert.equal((await hideRes.json()).client.gamification.hideWeightNumbers, true);
+    } finally {
+      app.server.close();
+      app.db.close();
+      fs.rmSync(gamDir, { recursive: true, force: true });
+      process.env = prevEnv;
+    }
+  }
+
+  // 7. Phase 3: 40+ badges, every badge has SVG icon file, persistence (earn -> untick -> still earned)
+  {
+    assert.ok(BADGE_CATALOG.length >= 40, `Expected >=40 badges, got ${BADGE_CATALOG.length}`);
+    for (const b of BADGE_CATALOG) {
+      const svgPath = path.join(__dirname, '..', 'public', 'icons', 'badges', `${b.icon_name}.svg`);
+      assert.ok(fs.existsSync(svgPath), `Missing SVG icon file for badge ${b.id}: ${svgPath}`);
     }
 
-    // DPDP Download My Data (JSON) + Delete My Account
-    const jsonExport = await req(`/api/clients/${clientId}/export-json`, {
-      headers: { Authorization: `Bearer ${clientToken}` },
-    });
-    assert.equal(jsonExport.status, 200);
-    const delRes = await req(`/api/clients/${clientId}`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${clientToken}` },
-    });
-    assert.equal(delRes.status, 200);
-    assert.equal(delRes.data.deleted, true);
+    const prevEnv = { ...process.env };
+    const bdgDir = makeTempDir('diksha-bdg-');
+    process.env.SEED_DEMO = '0';
+    process.env.ADMIN_EMAIL = 'coach@example.com';
+    process.env.ADMIN_PASSWORD = 'StrongAdminPassword!123';
+    process.env.DATA_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
-    console.log('ALL_SECURITY_PRIVACY_EXCEL_TESTS_PASSED');
-  } finally {
-    server.close();
+    const app = createApp({ dataDir: bdgDir, disableScheduler: true });
+    await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
+    const { port } = app.server.address();
+    const base = `http://127.0.0.1:${port}`;
+
+    try {
+      const dbBadgeCount = app.db.prepare('SELECT COUNT(*) AS cnt FROM badges WHERE deleted_at IS NULL').get().cnt;
+      assert.ok(dbBadgeCount >= 40);
+
+      const signup = await fetch(`${base}/api/auth/signup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: 'badges@example.com',
+          password: 'BadgeClientPassword#1',
+          consentAccepted: true,
+          timezone: 'Asia/Kolkata',
+          goals: { startingWeight: 75, targetWeight: 68, weeklySessionsTarget: 4, preferredTime: '07:00 AM' },
+          medical: {
+            name: 'Badge Tester',
+            telephone: '9999999922',
+            dob: '1993-02-14',
+            height: '165 cm',
+            emergencyContact: 'EC',
+            relationship: 'Spouse',
+            address: 'Pune',
+            phone: '8888888822',
+          },
+        }),
+      });
+      const cookies = extractCookies(signup.headers.getSetCookie());
+      const client = (await signup.json()).user;
+      assert.ok(client.badges.length >= 40);
+      assert.equal(client.badges.find((b) => b.id === 'profile-complete')?.earned, true);
+      assert.equal(client.badges.find((b) => b.id === 'first-measure')?.earned, true);
+
+      // Tick all 5 checklist items to unlock clean-sweep-1
+      let lastRes;
+      for (const item of client.dailyChecklist) {
+        lastRes = await fetch(`${base}/api/clients/${client.id}/checklist/toggle`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: cookieHeader(cookies),
+            'X-CSRF-Token': cookies.diksha_csrf,
+          },
+          body: JSON.stringify({ itemId: item.id }),
+        });
+      }
+      const afterAll = (await lastRes.json()).client;
+      const sweepBadge = afterAll.badges.find((b) => b.id === 'clean-sweep-1');
+      assert.equal(sweepBadge?.earned, true);
+      assert.ok(sweepBadge?.earnedAt);
+
+      // Untick one item -> clean-sweep-1 MUST remain earned in user_badges!
+      const untickRes = await fetch(`${base}/api/clients/${client.id}/checklist/toggle`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookieHeader(cookies),
+          'X-CSRF-Token': cookies.diksha_csrf,
+        },
+        body: JSON.stringify({ itemId: 'chk-water' }),
+      });
+      const afterUntick = (await untickRes.json()).client;
+      assert.equal(afterUntick.badges.find((b) => b.id === 'clean-sweep-1')?.earned, true, 'Earned badges must persist after untick');
+    } finally {
+      app.server.close();
+      app.db.close();
+      fs.rmSync(bdgDir, { recursive: true, force: true });
+      process.env = prevEnv;
+    }
   }
+
+  // 8. Phase 4: Leaderboards (opt-in privacy, consistency score, tie-breaks, 14d inactive pause, leave removal, challenges, Client of the Week consent)
+  {
+    const prevEnv = { ...process.env };
+    const lbDir = makeTempDir('diksha-lb-');
+    process.env.SEED_DEMO = '0';
+    process.env.ADMIN_EMAIL = 'coach@example.com';
+    process.env.ADMIN_PASSWORD = 'StrongAdminPassword!123';
+    process.env.DATA_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+
+    const app = createApp({ dataDir: lbDir, disableScheduler: true });
+    await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
+    const { port } = app.server.address();
+    const base = `http://127.0.0.1:${port}`;
+
+    try {
+      const makeClient = async (email, name, consentPublic = false) => {
+        const res = await fetch(`${base}/api/auth/signup`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email,
+            password: 'LeaderboardPass#123',
+            consentAccepted: true,
+            consentPublic,
+            timezone: 'Asia/Kolkata',
+            goals: { startingWeight: 80, targetWeight: 70, weeklySessionsTarget: 4, preferredTime: '07:00 AM' },
+            medical: {
+              name,
+              telephone: '9999999933',
+              dob: '1995-03-03',
+              height: '166 cm',
+              emergencyContact: 'EC',
+              relationship: 'Sibling',
+              address: 'Pune',
+              phone: '8888888833',
+            },
+          }),
+        });
+        return { cookies: extractCookies(res.headers.getSetCookie()), user: (await res.json()).user };
+      };
+
+      const c1 = await makeClient('lb1@example.com', 'Private Real Name One', true);
+      const c2 = await makeClient('lb2@example.com', 'Private Real Name Two', false);
+
+      // Default opt-in is false -> empty top10
+      const lbInit = await (await fetch(`${base}/api/clients/${c1.user.id}/leaderboard?board=week`, {
+        headers: { Cookie: cookieHeader(c1.cookies) },
+      })).json();
+      assert.equal(lbInit.top10.length, 0);
+      assert.equal(lbInit.viewerStatus.optedIn, false);
+
+      // Both opt in with aliases
+      await fetch(`${base}/api/clients/${c1.user.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(c1.cookies), 'X-CSRF-Token': c1.cookies.diksha_csrf },
+        body: JSON.stringify({ leaderboardOptIn: true, displayAlias: 'IronAlpha' }),
+      });
+      await fetch(`${base}/api/clients/${c2.user.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(c2.cookies), 'X-CSRF-Token': c2.cookies.diksha_csrf },
+        body: JSON.stringify({ leaderboardOptIn: true, displayAlias: 'SteadyBeta' }),
+      });
+
+      // Give c2 a completed session so c2 outranks c1; verify tie-break & privacy (no real names or weights!)
+      app.db.prepare("UPDATE sessions SET status = 'completed' WHERE id = ?").run(c2.user.sessions[0].id);
+      recalculateLeaderboards(app.db);
+
+      const lbAfter = await (await fetch(`${base}/api/clients/${c1.user.id}/leaderboard?board=week`, {
+        headers: { Cookie: cookieHeader(c1.cookies) },
+      })).json();
+      assert.equal(lbAfter.top10.length, 2);
+      assert.equal(lbAfter.top10[0].alias, 'SteadyBeta');
+      assert.equal(lbAfter.top10[1].alias, 'IronAlpha');
+      assert.match(lbAfter.viewerStatus.summaryLine, /^You are #2/);
+      // Never expose real name or weight
+      const serialized = JSON.stringify(lbAfter);
+      assert.equal(serialized.includes('Private Real Name'), false);
+      assert.equal(serialized.includes('startingWeight'), false);
+
+      // 14+ days inactive drops to paused
+      const oldDate = '2026-01-01';
+      app.db.prepare('UPDATE users SET created_at = ? WHERE id = ?').run('2026-01-01T00:00:00.000Z', c1.user.id);
+      app.db.prepare('UPDATE client_profiles SET last_active_date = ? WHERE user_id = ?').run(oldDate, c1.user.id);
+      recalculateLeaderboards(app.db);
+      const lbPaused = await (await fetch(`${base}/api/clients/${c1.user.id}/leaderboard?board=week`, {
+        headers: { Cookie: cookieHeader(c1.cookies) },
+      })).json();
+      assert.equal(lbPaused.top10.length, 1);
+      assert.equal(lbPaused.viewerStatus.paused, true);
+
+      // Leave leaderboard removes snapshots
+      await fetch(`${base}/api/clients/${c2.user.id}/leaderboard/leave`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(c2.cookies), 'X-CSRF-Token': c2.cookies.diksha_csrf },
+        body: JSON.stringify({}),
+      });
+      const snapCnt = app.db.prepare('SELECT COUNT(*) AS cnt FROM leaderboard_snapshots WHERE client_id = ?').get(c2.user.id).cnt;
+      assert.equal(snapCnt, 0);
+
+      // Challenges join
+      const chList = await (await fetch(`${base}/api/clients/${c1.user.id}/challenges`, {
+        headers: { Cookie: cookieHeader(c1.cookies) },
+      })).json();
+      assert.ok(chList.challenges.length >= 2);
+      const chJoin = await fetch(`${base}/api/clients/${c1.user.id}/challenges/${chList.challenges[0].id}/join`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(c1.cookies), 'X-CSRF-Token': c1.cookies.diksha_csrf },
+        body: JSON.stringify({}),
+      });
+      assert.equal(chJoin.status, 200);
+
+      // Admin leaderboard & Client of the Week consent check
+      const adminLogin = await fetch(`${base}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'coach@example.com', password: 'StrongAdminPassword!123' }),
+      });
+      const adminCookies = extractCookies(adminLogin.headers.getSetCookie());
+
+      const adLb = await fetch(`${base}/api/admin/leaderboard`, { headers: { Cookie: cookieHeader(adminCookies) } });
+      assert.equal(adLb.status, 200);
+      assert.equal((await adLb.json()).ranked.length, 2);
+
+      // c2 has consentPublic=false -> 400; c1 has consentPublic=true -> 200
+      const cotwFail = await fetch(`${base}/api/admin/client-of-the-week`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(adminCookies), 'X-CSRF-Token': adminCookies.diksha_csrf },
+        body: JSON.stringify({ clientId: c2.user.id }),
+      });
+      assert.equal(cotwFail.status, 400);
+
+      const cotwOk = await fetch(`${base}/api/admin/client-of-the-week`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(adminCookies), 'X-CSRF-Token': adminCookies.diksha_csrf },
+        body: JSON.stringify({ clientId: c1.user.id }),
+      });
+      assert.equal(cotwOk.status, 200);
+    } finally {
+      app.server.close();
+      app.db.close();
+      fs.rmSync(lbDir, { recursive: true, force: true });
+      process.env = prevEnv;
+    }
+  }
+
+  // 9. Phase 5: 5-tab mobile-first Dashboard UX + strict monochrome palette check
+  {
+    const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+    for (const id of ['client-pane-today', 'client-pane-progress', 'client-pane-trophies', 'client-pane-leaderboard', 'client-pane-profile', 'client-desktop-tabs', 'client-mobile-tabs']) {
+      assert.ok(html.includes(id), `Expected Phase 5 element #${id} in index.html`);
+    }
+    const css = fs.readFileSync(path.join(__dirname, '..', 'public', 'styles.css'), 'utf8');
+    assert.ok(css.includes(':focus-visible'));
+    assert.ok(css.includes('.mobile-bottom-tabs'));
+    // Verify every hex color in CSS is strictly grayscale (R === G === B)
+    const hexMatches = css.match(/#[0-9a-fA-F]{3,6}\b/g) || [];
+    for (const hex of hexMatches) {
+      const h = hex.slice(1);
+      if (h.length === 3) {
+        assert.ok(h[0] === h[1] && h[1] === h[2], `Non-monochrome hex in styles.css: ${hex}`);
+      } else if (h.length === 6) {
+        assert.ok(h.slice(0, 2).toLowerCase() === h.slice(2, 4).toLowerCase() && h.slice(2, 4).toLowerCase() === h.slice(4, 6).toLowerCase(), `Non-monochrome hex in styles.css: ${hex}`);
+      }
+    }
+  }
+
+  // 10. Phase 7: Checklist daily reset, session idempotency, leaderboard tie-breaks & month board, timezone offset, full-repo B&W check
+  {
+    const prevEnv = { ...process.env };
+    const p7Dir = makeTempDir('diksha-p7-');
+    process.env.SEED_DEMO = '0';
+    process.env.ADMIN_EMAIL = 'coach@example.com';
+    process.env.ADMIN_PASSWORD = 'StrongAdminPassword!123';
+    process.env.DATA_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+
+    const app = createApp({ dataDir: p7Dir, disableScheduler: true });
+    await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
+    const { port } = app.server.address();
+    const base = `http://127.0.0.1:${port}`;
+
+    try {
+      const makeUser = async (email, name, tz) => {
+        const res = await fetch(`${base}/api/auth/signup`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email,
+            password: 'Phase7Password#123',
+            consentAccepted: true,
+            timezone: tz,
+            goals: { startingWeight: 70, targetWeight: 64, weeklySessionsTarget: 4, preferredTime: '07:00 AM' },
+            medical: {
+              name,
+              telephone: '9999999944',
+              dob: '1995-08-08',
+              height: '165 cm',
+              emergencyContact: 'EC',
+              relationship: 'Sibling',
+              address: 'Pune',
+              phone: '8888888844',
+            },
+          }),
+        });
+        return { cookies: extractCookies(res.headers.getSetCookie()), user: (await res.json()).user };
+      };
+
+      const u1 = await makeUser('p7a@example.com', 'User Earlier', 'Asia/Kolkata');
+      const u2 = await makeUser('p7b@example.com', 'User Later', 'UTC');
+
+      // Checklist daily reset: yesterday's log does NOT mark today's checklist as done
+      app.db.prepare('INSERT INTO checklist_logs (client_id, item_id, log_date, done_at) VALUES (?, ?, ?, ?)').run(
+        u1.user.id,
+        'chk-water',
+        '2025-01-01',
+        '2025-01-01T08:00:00.000Z'
+      );
+      const me1 = await (await fetch(`${base}/api/me`, { headers: { Cookie: cookieHeader(u1.cookies) } })).json();
+      assert.equal(me1.user.dailyChecklist.every((c) => c.done === false), true, 'Checklist must reset daily');
+
+      // Session generation idempotency (UNIQUE(client_id, starts_at))
+      const countBefore = app.db.prepare('SELECT COUNT(*) AS cnt FROM sessions WHERE client_id = ?').get(u1.user.id).cnt;
+      generateUpcomingSessions(app.db, u1.user.id, u1.user.recurringPlan, 'Asia/Kolkata', 8);
+      const countAfter = app.db.prepare('SELECT COUNT(*) AS cnt FROM sessions WHERE client_id = ?').get(u1.user.id).cnt;
+      assert.equal(countAfter, countBefore);
+
+      // Leaderboard tie-breaks (same consistency score -> higher streak wins; equal streak -> earlier join wins) + Month board
+      await fetch(`${base}/api/clients/${u1.user.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(u1.cookies), 'X-CSRF-Token': u1.cookies.diksha_csrf },
+        body: JSON.stringify({ leaderboardOptIn: true, displayAlias: 'EarlyBirdA' }),
+      });
+      await fetch(`${base}/api/clients/${u2.user.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(u2.cookies), 'X-CSRF-Token': u2.cookies.diksha_csrf },
+        body: JSON.stringify({ leaderboardOptIn: true, displayAlias: 'LatecomerB' }),
+      });
+      const todayIst = getUserLocalDate('Asia/Kolkata');
+      app.db.prepare('UPDATE users SET created_at = ? WHERE id = ?').run('2026-01-01T00:00:00.000Z', u1.user.id);
+      app.db.prepare('UPDATE users SET created_at = ? WHERE id = ?').run('2026-02-01T00:00:00.000Z', u2.user.id);
+      app.db.prepare('UPDATE client_profiles SET last_active_date = ? WHERE user_id IN (?, ?)').run(todayIst, u1.user.id, u2.user.id);
+      recalculateLeaderboards(app.db);
+
+      const monthBoard = await (await fetch(`${base}/api/clients/${u1.user.id}/leaderboard?board=month`, {
+        headers: { Cookie: cookieHeader(u1.cookies) },
+      })).json();
+      assert.equal(monthBoard.top10.length, 2);
+      assert.equal(monthBoard.top10[0].alias, 'EarlyBirdA', 'Tie must break by earlier join when scores & streaks match');
+
+      // Timezone reminder check on rest day: 07:00 UTC triggers u2 (UTC 07:00), NOT u1 (IST 12:30)
+      app.db.prepare('DELETE FROM sessions WHERE client_id IN (?, ?)').run(u1.user.id, u2.user.id);
+      const utcSent = [];
+      const utcDay = getUserLocalDate('UTC');
+      app.db.prepare('UPDATE reminder_preferences SET rest_day_nudge = 1 WHERE client_id IN (?, ?)').run(u1.user.id, u2.user.id);
+      const sevenAmUtc = new Date(`${utcDay}T07:00:00.000Z`);
+      await evaluateDueReminders(app.db, sevenAmUtc, {
+        quote: { text: 'Focus' },
+        sendEmail: async (p) => { utcSent.push(p.to); return { ok: true }; },
+      });
+      assert.ok(utcSent.includes('p7b@example.com'));
+      assert.equal(utcSent.includes('p7a@example.com'), false, 'IST client must not receive 07:00 reminder at 07:00 UTC');
+
+      // Monochrome hex check across all public HTML, JS, CSS, and SVG files
+      const checkMonoHex = (text, fileLabel) => {
+        const matches = text.match(/#[0-9a-fA-F]{3,6}\b/g) || [];
+        for (const hex of matches) {
+          const h = hex.slice(1);
+          if (h.length === 3) {
+            assert.ok(h[0] === h[1] && h[1] === h[2], `Non-monochrome hex ${hex} in ${fileLabel}`);
+          } else if (h.length === 6) {
+            assert.ok(
+              h.slice(0, 2).toLowerCase() === h.slice(2, 4).toLowerCase() &&
+                h.slice(2, 4).toLowerCase() === h.slice(4, 6).toLowerCase(),
+              `Non-monochrome hex ${hex} in ${fileLabel}`
+            );
+          }
+        }
+      };
+      for (const f of ['index.html', 'styles.css', 'app.js', 'share-card.js', 'motion.js']) {
+        checkMonoHex(fs.readFileSync(path.join(__dirname, '..', 'public', f), 'utf8'), f);
+      }
+    } finally {
+      app.server.close();
+      app.db.close();
+      fs.rmSync(p7Dir, { recursive: true, force: true });
+      process.env = prevEnv;
+    }
+  }
+
+  console.log('ALL_PHASES_0_TO_7_TESTS_PASSED');
 }
 
 runTests().catch((err) => {

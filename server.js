@@ -1,14 +1,76 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
-const crypto = require('node:crypto');
+
+const { initDb } = require('./db');
+const { verifyPassword, randomToken } = require('./lib/crypto');
+const {
+  signupSchema,
+  loginSchema,
+  clientSelfUpdateSchema,
+  measurementSchema,
+  checklistToggleSchema,
+  deleteAccountSchema,
+  adminUpdateClientSchema,
+  adminSessionPatchSchema,
+  leadSchema,
+  reminderPrefsSchema,
+  pushSubscribeSchema,
+  rescheduleRequestSchema,
+  clipWatchedSchema,
+  checklistXpSchema,
+  challengeCreateSchema,
+} = require('./lib/validation');
+const { getPublicVapidKey } = require('./lib/reminders/push');
+const { buildSessionsIcs } = require('./lib/reminders/ics');
+const { evaluateDueReminders, sendReminderToClient } = require('./lib/reminders/scheduler');
+const {
+  markClipWatched,
+  closeWeeklyGoals,
+  recalculateLeaderboards,
+  getLeaderboardView,
+  getAdminLeaderboard,
+  listChallengesForClient,
+  joinChallenge,
+  leaveLeaderboard,
+} = require('./lib/gamification');
+const { buildClientWorkbookBuffer, buildClientsZipBuffer } = require('./lib/excel/exporter');
+const {
+  writeAuditLog,
+  createAuthSession,
+  getAuthSession,
+  deleteAuthSession,
+  authenticateCredentials,
+  createPasswordReset,
+  consumePasswordReset,
+  verifyEmailToken,
+} = require('./db/repositories/usersRepo');
+const {
+  createClient,
+  getClientFull,
+  listAllClients,
+  updateClientSelf,
+  updateClientAdmin,
+  deleteClientAccount,
+  getPublicShowcase,
+} = require('./db/repositories/clientsRepo');
+const {
+  markPastSessionsMissed,
+  regenerateCheckinCode,
+  clientCompleteSession,
+  adminPatchSession,
+  getPendingSessionsForAdmin,
+} = require('./db/repositories/sessionsRepo');
+const {
+  toggleChecklistItem,
+  addMeasurement,
+  adminUpdateChecklistItemXp,
+  createLead,
+} = require('./db/repositories/trackingRepo');
 
 const PORT = process.env.PORT || 3000;
-const ROOT_DIR = __dirname;
-const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
-const DATA_DIR = path.join(ROOT_DIR, 'data');
-const DB_FILE = path.join(DATA_DIR, 'db.json');
-const QUOTES_FILE = path.join(DATA_DIR, 'quotes.json');
+const PUBLIC_DIR = path.join(__dirname, 'public');
+const QUOTES_FILE = path.join(__dirname, 'data', 'quotes.json');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -21,485 +83,86 @@ const MIME_TYPES = {
   '.jpeg': 'image/jpeg',
   '.ico': 'image/x-icon',
   '.woff2': 'font/woff2',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
 };
-
-const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const CONSENT_VERSION = 'DPDP-2023-v1.0';
 
 function loadQuotes() {
   try {
-    const raw = fs.readFileSync(QUOTES_FILE, 'utf8');
-    const arr = JSON.parse(raw);
+    const arr = JSON.parse(fs.readFileSync(QUOTES_FILE, 'utf8'));
     if (Array.isArray(arr) && arr.length > 0) return arr;
   } catch {
-    // fallback below
+    // fallback
   }
   return [{ text: 'Discipline is choosing between what you want now and what you want most.', author: 'Diksha Studio' }];
 }
 
-function hashPassword(password) {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
-  return `${salt}:${hash}`;
-}
-
-function verifyPassword(password, stored) {
-  const [salt, original] = String(stored || '').split(':');
-  if (!salt || !original) return false;
-  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
-  return crypto.timingSafeEqual(Buffer.from(original, 'hex'), Buffer.from(derived, 'hex'));
-}
-
-function getTodayDayName() {
-  return WEEKDAYS[new Date().getDay()];
-}
-
-function getTodayISO() {
+function getDailyQuote() {
+  const quotes = loadQuotes();
   const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  const startOfYear = new Date(now.getFullYear(), 0, 0);
+  const dayOfYear = Math.floor((now - startOfYear) / 86400000);
+  const quote = quotes[dayOfYear % quotes.length];
+  return {
+    date: now.toISOString().slice(0, 10),
+    dayOfYear,
+    totalQuotes: quotes.length,
+    ...quote,
+  };
 }
 
-function buildFourDaySplitIncludingToday(preferredTime = '07:00 AM') {
-  const todayIdx = new Date().getDay();
-  const days = [
-    WEEKDAYS[todayIdx],
-    WEEKDAYS[(todayIdx + 1) % 7],
-    WEEKDAYS[(todayIdx + 3) % 7],
-    WEEKDAYS[(todayIdx + 5) % 7],
-  ];
-
-  const templates = [
-    {
-      focus: 'Lower Body Strength + Metabolic Finisher',
-      durationMin: 50,
-      time: preferredTime,
-      clipPreset: 'squat-lunge',
-      clipUrl: '',
-      notes: 'Keep core braced on goblet squats. Rest 45s between supersets.',
-      exercises: [
-        { id: 'ex-1', name: 'Goblet Squats', sets: '4 × 12 reps', clipPreset: 'squat-lunge', cue: 'Chest proud, knees track toes, 3-sec descent.' },
-        { id: 'ex-2', name: 'Romanian Deadlifts', sets: '3 × 12 reps', clipPreset: 'hinge-row', cue: 'Hinge hips back, soft knees, flat spine.' },
-        { id: 'ex-3', name: 'Reverse Lunges', sets: '3 × 10/leg', clipPreset: 'squat-lunge', cue: 'Drive cleanly through the front heel.' },
-        { id: 'ex-4', name: 'Plank Shoulder Taps', sets: '3 × 30 sec', clipPreset: 'core-plank', cue: 'Lock pelvis still; zero hip sway.' },
-      ],
-    },
-    {
-      focus: 'Upper Body Push/Pull + Posture Sculpt',
-      durationMin: 45,
-      time: preferredTime,
-      clipPreset: 'push-press',
-      clipUrl: '',
-      notes: 'Controlled eccentric phase; focus on scapular retraction.',
-      exercises: [
-        { id: 'ex-1', name: 'Incline Push-Ups', sets: '4 × 10 reps', clipPreset: 'push-press', cue: 'Elbows at 45°, full chest reach.' },
-        { id: 'ex-2', name: 'Single-Arm Dumbbell Row', sets: '4 × 12/side', clipPreset: 'hinge-row', cue: 'Pull elbow toward hip pocket, pause at top.' },
-        { id: 'ex-3', name: 'Overhead Arnold Press', sets: '3 × 12 reps', clipPreset: 'push-press', cue: 'Ribs tucked, smooth overhead lockout.' },
-        { id: 'ex-4', name: 'Dead Bug Core Control', sets: '3 × 12 reps', clipPreset: 'core-plank', cue: 'Press lower back gently into mat.' },
-      ],
-    },
-    {
-      focus: 'Full-Body Conditioning + Core Burn',
-      durationMin: 45,
-      time: preferredTime,
-      clipPreset: 'hiit-burpee',
-      clipUrl: '',
-      notes: 'Keep heart rate steady; hydrate every 10 minutes.',
-      exercises: [
-        { id: 'ex-1', name: 'Kettlebell Swings', sets: '4 × 15 reps', clipPreset: 'hinge-row', cue: 'Snap hips crisply; arms act as ropes.' },
-        { id: 'ex-2', name: 'Low-Impact Step Burpees', sets: '3 × 10 reps', clipPreset: 'hiit-burpee', cue: 'Braced plank, crisp stand-up.' },
-        { id: 'ex-3', name: 'Mountain Climbers', sets: '3 × 35 sec', clipPreset: 'hiit-burpee', cue: 'Hands stacked under shoulders, steady rhythm.' },
-        { id: 'ex-4', name: 'Hollow Hold', sets: '3 × 25 sec', clipPreset: 'core-plank', cue: 'Chin slightly tucked, breathe steadily.' },
-      ],
-    },
-    {
-      focus: 'Glute & Core + Active Mobility',
-      durationMin: 50,
-      time: preferredTime,
-      clipPreset: 'core-plank',
-      clipUrl: '',
-      notes: 'Finish with 8 minutes of hip flexor & thoracic decompression.',
-      exercises: [
-        { id: 'ex-1', name: 'Hip Thrusts', sets: '4 × 15 reps', clipPreset: 'hinge-row', cue: 'Pause 2 sec at peak contraction.' },
-        { id: 'ex-2', name: 'Sumo Squat Pulses', sets: '3 × 15 reps', clipPreset: 'squat-lunge', cue: 'Wide stance, upright torso.' },
-        { id: 'ex-3', name: 'Side Plank Reach-Throughs', sets: '3 × 10/side', clipPreset: 'core-plank', cue: 'Lift bottom hip high.' },
-        { id: 'ex-4', name: 'Thoracic Flow & Stretch', sets: '2 × 4 min', clipPreset: 'core-plank', cue: 'Slow nasal inhales, long exhales.' },
-      ],
-    },
-  ];
-
-  return days.map((day, idx) => ({
-    day,
-    ...templates[idx % templates.length],
-  }));
+function parseCookies(req) {
+  const header = req.headers.cookie || '';
+  const map = {};
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    if (k) map[k] = decodeURIComponent(v);
+  }
+  return map;
 }
 
-function computeBadges(client) {
-  const start = Number(client.goals?.startingWeight || client.medical?.weight || 0);
-  const current = Number(client.goals?.currentWeight || client.medical?.weight || 0);
-  const target = Number(client.goals?.targetWeight || current);
-  const lost = Math.max(0, Number((start - current).toFixed(1)));
-  const sessionsDone = Number(client.gamification?.totalSessionsCompleted || 0);
-  const weeklyDone = Number(client.gamification?.weeklySessionsCompleted || 0);
-  const weeklyTarget = Number(client.goals?.weeklySessionsTarget || 4);
-  const streak = Number(client.gamification?.streakDays || 0);
-  const checklist = client.dailyChecklist || [];
-  const allChecked = checklist.length > 0 && checklist.every((item) => item.done);
+function isSecureRequest(req) {
+  return process.env.NODE_ENV === 'production' || req.headers['x-forwarded-proto'] === 'https';
+}
 
+function buildAuthCookies(req, rawToken, csrfToken, clear = false) {
+  const secureAttr = isSecureRequest(req) ? '; Secure' : '';
+  const maxAge = clear ? 0 : 30 * 86400;
   return [
-    { id: 'day-one', title: 'Day One Cleared', desc: 'Submitted Medical History & Baseline Profile', unlocked: true, threshold: 'Profile Ready' },
-    { id: 'first-sweat', title: 'First Session', desc: 'Completed first coached session with Diksha', unlocked: sessionsDone >= 1, threshold: '1+ Session' },
-    { id: 'week-warrior', title: `${weeklyTarget}/${weeklyTarget} Weekly Lock`, desc: 'Completed all scheduled sessions in a week', unlocked: weeklyDone >= weeklyTarget, threshold: `${weeklyTarget} Weekly Sessions` },
-    { id: 'loss-5', title: '-5 kg Milestone', desc: 'Progress milestone unlocked through steady consistency', unlocked: lost >= 5, threshold: '5 kg Delta' },
-    { id: 'loss-10', title: '-10 kg Milestone', desc: 'Double-digit body composition milestone', unlocked: lost >= 10, threshold: '10 kg Delta' },
-    { id: 'loss-15', title: '-15 kg Titan', desc: '15+ kg milestone achieved with discipline', unlocked: lost >= 15, threshold: '15 kg Delta' },
-    { id: 'streak-14', title: '14-Day Rhythm', desc: 'Two straight weeks of tracked adherence', unlocked: streak >= 14, threshold: '14 Day Streak' },
-    { id: 'checklist-sweep', title: 'Clean Sweep', desc: '100% completion on daily checklist', unlocked: allChecked, threshold: 'All Habits Done' },
-    { id: 'target-hit', title: 'Goal Reached', desc: `Reached personal target weight of ${target} kg`, unlocked: start > target && current <= target, threshold: `${target} kg Target` },
+    `diksha_session=${clear ? '' : encodeURIComponent(rawToken)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secureAttr}`,
+    `diksha_csrf=${clear ? '' : encodeURIComponent(csrfToken)}; Path=/; SameSite=Lax; Max-Age=${maxAge}${secureAttr}`,
   ];
 }
 
-// Per .agent/rules/health-data-privacy.md Rule 6:
-// Pregnancy=yes, heart-attack/stroke family history, high BP, diabetes, doctor's care=yes, or abnormal stress test -> needs_clearance = true
-function evaluateMedicalClearance(medical = {}) {
-  const flags = [];
-  if (medical.underDoctorsCare === 'Yes') flags.push('Under Doctor Care');
-  if (medical.stressTestResult === 'Abnormal') flags.push('Abnormal Stress Test');
-  if (medical.regularMedications === 'Yes') flags.push('Regular Medications');
-  if (medical.recentlyHospitalized === 'Yes') flags.push('Recent Hospitalization');
-  if (medical.pregnant === 'Yes') flags.push('Pregnant');
-  if (medical.highBloodPressure === 'Yes') flags.push('High Blood Pressure');
-  if (medical.highCholesterol === 'Yes') flags.push('High Cholesterol');
-  if (medical.diabetes === 'Yes') flags.push('Diabetes');
-  if (medical.familyHeartAttack === 'Yes' || medical.familyStroke === 'Yes') flags.push('Family Cardiac/Stroke History <55');
-
-  const needsClearance =
-    medical.pregnant === 'Yes' ||
-    medical.familyHeartAttack === 'Yes' ||
-    medical.familyStroke === 'Yes' ||
-    medical.highBloodPressure === 'Yes' ||
-    medical.diabetes === 'Yes' ||
-    medical.underDoctorsCare === 'Yes' ||
-    medical.stressTestResult === 'Abnormal';
-
-  return { flags, needsClearance };
-}
-
-function createInitialDb() {
-  const today = getTodayISO();
-  const ananyaSessions = buildFourDaySplitIncludingToday('07:00 AM');
-  const rohanSessions = buildFourDaySplitIncludingToday('06:30 PM');
-  const meeraSessions = buildFourDaySplitIncludingToday('08:30 AM');
-
-  const ananya = {
-    id: 'client-ananya',
-    role: 'client',
-    email: 'ananya@dikshafit.com',
-    passwordHash: hashPassword('client123'),
-    joinedAt: '2026-07-12',
-    consentAt: '2026-07-12T06:30:00.000Z',
-    consentVersion: CONSENT_VERSION,
-    consentPublic: true,
-    timezone: 'Asia/Kolkata',
-    trainerNotes: 'Consented case study: 85 kg down to 69 kg over 5 months with 4 weekly sessions. Target 65 kg.',
-    medical: {
-      name: 'Ananya Sharma',
-      date: '2026-07-12',
-      telephone: '+91 98204 51120',
-      dob: '1995-04-18',
-      age: '31',
-      height: '164 cm',
-      weight: '69 kg',
-      emergencyContact: 'Rajesh Sharma',
-      relationship: 'Spouse',
-      address: '402, Hillview Residency, Pune',
-      phone: '+91 98204 51199',
-      physician: 'Dr. Kavita Deshmukh',
-      specialty: 'General Medicine',
-      physicianAddress: 'Sahyadri Clinic, FC Road, Pune',
-      physicianPhone: '+91 20 2553 8810',
-      underDoctorsCare: 'No',
-      underDoctorsCareExplain: '',
-      lastPhysicalExam: '2026-06-20',
-      exerciseStressTest: 'No',
-      stressTestResult: '',
-      regularMedications: 'No',
-      regularMedicationsList: '',
-      recentlyHospitalized: 'No',
-      recentlyHospitalizedExplain: '',
-      smoke: 'No',
-      pregnant: 'No',
-      alcoholOver3PerWeek: 'No',
-      highStressLevel: 'No',
-      moderatelyActive: 'Yes',
-      highBloodPressure: 'No',
-      highCholesterol: 'No',
-      diabetes: 'No',
-      familyHistoryPrior55: 'No',
-      familyHeartAttack: 'No',
-      familyStroke: 'No',
-      familyHighBP: 'No',
-    },
-    goals: {
-      primaryGoal: 'Fat Loss & Lean Tone',
-      startingWeight: 85,
-      currentWeight: 69,
-      targetWeight: 65,
-      weeklySessionsTarget: 4,
-      preferredTime: '07:00 AM',
-      reminderEnabled: true,
-      durationMonths: 5,
-    },
-    weeklySchedule: ananyaSessions,
-    weightLog: [
-      { date: '2026-07-12', weight: 85.0, note: 'Baseline intake' },
-      { date: '2026-08-12', weight: 81.4, note: 'Month 1 — 4/4 sessions hit' },
-      { date: '2026-09-12', weight: 77.8, note: 'Month 2 — strength up' },
-      { date: '2026-10-12', weight: 74.5, note: 'Month 3 — -10 kg unlocked' },
-      { date: '2026-11-12', weight: 71.2, note: 'Month 4 — metabolic finishers' },
-      { date: today, weight: 69.0, note: 'Month 5 — steady 4/week cadence' },
-    ],
-    dailyChecklist: [
-      { id: 'chk-1', label: 'Complete today’s scheduled workout session & watch clips', category: 'Session', done: false, xp: 60 },
-      { id: 'chk-2', label: 'Hit 3.0 L water intake', category: 'Hydration', done: true, xp: 20 },
-      { id: 'chk-3', label: '8,500+ daily steps outside gym', category: 'NEAT', done: true, xp: 25 },
-      { id: 'chk-4', label: '90g+ protein across meals', category: 'Nutrition', done: false, xp: 30 },
-      { id: 'chk-5', label: '10 min post-session mobility & stretch', category: 'Recovery', done: false, xp: 20 },
-    ],
-    gamification: {
-      xp: 1840,
-      streakDays: 19,
-      weeklySessionsCompleted: 3,
-      totalSessionsCompleted: 78,
-      lastSessionDate: '2026-12-10',
-    },
-  };
-  ananya.badges = computeBadges(ananya);
-
-  const rohan = {
-    id: 'client-rohan',
-    role: 'client',
-    email: 'rohan@dikshafit.com',
-    passwordHash: hashPassword('client123'),
-    joinedAt: '2026-09-01',
-    consentAt: '2026-09-01T10:15:00.000Z',
-    consentVersion: CONSENT_VERSION,
-    consentPublic: false,
-    timezone: 'Asia/Kolkata',
-    trainerNotes: 'Mild controlled BP — obtain physician clearance note; monitor breathing on heavy compound lifts.',
-    medical: {
-      name: 'Rohan Kulkarni',
-      date: '2026-09-01',
-      telephone: '+91 97650 11234',
-      dob: '1988-11-03',
-      age: '38',
-      height: '176 cm',
-      weight: '88 kg',
-      emergencyContact: 'Sneha Kulkarni',
-      relationship: 'Sister',
-      address: '18, Baner Road, Pune',
-      phone: '+91 97650 11299',
-      physician: 'Dr. Arvind Joshi',
-      specialty: 'Cardiology',
-      physicianAddress: 'Deenanath Clinic, Pune',
-      physicianPhone: '+91 20 2544 1020',
-      underDoctorsCare: 'Yes',
-      underDoctorsCareExplain: 'Annual blood pressure checkup; cleared for moderate resistance training.',
-      lastPhysicalExam: '2026-08-15',
-      exerciseStressTest: 'Yes',
-      stressTestResult: 'Normal',
-      regularMedications: 'Yes',
-      regularMedicationsList: 'Telmisartan 20mg once daily for mild hypertension.',
-      recentlyHospitalized: 'No',
-      recentlyHospitalizedExplain: '',
-      smoke: 'No',
-      pregnant: 'No',
-      alcoholOver3PerWeek: 'No',
-      highStressLevel: 'Yes',
-      moderatelyActive: 'No',
-      highBloodPressure: 'Yes',
-      highCholesterol: 'No',
-      diabetes: 'No',
-      familyHistoryPrior55: 'Yes',
-      familyHeartAttack: 'No',
-      familyStroke: 'No',
-      familyHighBP: 'Yes',
-    },
-    goals: {
-      primaryGoal: 'Body Recomposition & Stamina',
-      startingWeight: 94,
-      currentWeight: 88,
-      targetWeight: 80,
-      weeklySessionsTarget: 4,
-      preferredTime: '06:30 PM',
-      reminderEnabled: true,
-      durationMonths: 3,
-    },
-    weeklySchedule: rohanSessions,
-    weightLog: [
-      { date: '2026-09-01', weight: 94.0, note: 'Baseline intake' },
-      { date: '2026-10-01', weight: 91.8, note: 'Month 1 — steady zone 2 + weights' },
-      { date: '2026-11-01', weight: 89.5, note: 'Month 2 — BP stabilized' },
-      { date: today, weight: 88.0, note: 'Month 3 — steady progress' },
-    ],
-    dailyChecklist: [
-      { id: 'chk-1', label: 'Complete today’s scheduled workout session & watch clips', category: 'Session', done: false, xp: 60 },
-      { id: 'chk-2', label: 'Hit 3.0 L water intake', category: 'Hydration', done: false, xp: 20 },
-      { id: 'chk-3', label: '8,500+ daily steps outside gym', category: 'NEAT', done: true, xp: 25 },
-      { id: 'chk-4', label: '110g+ protein across meals', category: 'Nutrition', done: false, xp: 30 },
-    ],
-    gamification: {
-      xp: 980,
-      streakDays: 9,
-      weeklySessionsCompleted: 2,
-      totalSessionsCompleted: 36,
-      lastSessionDate: '2026-12-09',
-    },
-  };
-  rohan.badges = computeBadges(rohan);
-
-  const meera = {
-    id: 'client-meera',
-    role: 'client',
-    email: 'meera@dikshafit.com',
-    passwordHash: hashPassword('client123'),
-    joinedAt: '2026-10-15',
-    consentAt: '2026-10-15T08:00:00.000Z',
-    consentVersion: CONSENT_VERSION,
-    consentPublic: false,
-    timezone: 'Asia/Kolkata',
-    trainerNotes: 'Building core stability & upper-body strength. Great consistency.',
-    medical: {
-      name: 'Meera Nair',
-      date: '2026-10-15',
-      telephone: '+91 99201 77432',
-      dob: '1998-02-22',
-      age: '28',
-      height: '160 cm',
-      weight: '61 kg',
-      emergencyContact: 'Lakshmi Nair',
-      relationship: 'Mother',
-      address: '22, Koregaon Park, Pune',
-      phone: '+91 99201 77400',
-      physician: 'Dr. Ritu Rao',
-      specialty: 'Family Medicine',
-      physicianAddress: 'KP Health Hub, Pune',
-      physicianPhone: '+91 20 2612 4401',
-      underDoctorsCare: 'No',
-      underDoctorsCareExplain: '',
-      lastPhysicalExam: '2026-09-28',
-      exerciseStressTest: "Don't Know",
-      stressTestResult: '',
-      regularMedications: 'No',
-      regularMedicationsList: '',
-      recentlyHospitalized: 'No',
-      recentlyHospitalizedExplain: '',
-      smoke: 'No',
-      pregnant: 'No',
-      alcoholOver3PerWeek: 'No',
-      highStressLevel: 'No',
-      moderatelyActive: 'Yes',
-      highBloodPressure: 'No',
-      highCholesterol: 'No',
-      diabetes: 'No',
-      familyHistoryPrior55: 'No',
-      familyHeartAttack: 'No',
-      familyStroke: 'No',
-      familyHighBP: 'No',
-    },
-    goals: {
-      primaryGoal: 'Strength & Athletic Conditioning',
-      startingWeight: 66,
-      currentWeight: 61,
-      targetWeight: 58,
-      weeklySessionsTarget: 4,
-      preferredTime: '08:30 AM',
-      reminderEnabled: true,
-      durationMonths: 2,
-    },
-    weeklySchedule: meeraSessions,
-    weightLog: [
-      { date: '2026-10-15', weight: 66.0, note: 'Baseline intake' },
-      { date: '2026-11-15', weight: 63.1, note: 'Month 1 — steady lifts' },
-      { date: today, weight: 61.0, note: 'Month 2 — 5 kg delta' },
-    ],
-    dailyChecklist: [
-      { id: 'chk-1', label: 'Complete today’s scheduled workout session & watch clips', category: 'Session', done: true, xp: 60 },
-      { id: 'chk-2', label: 'Hit 3.0 L water intake', category: 'Hydration', done: true, xp: 20 },
-      { id: 'chk-3', label: '8,500+ daily steps outside gym', category: 'NEAT', done: true, xp: 25 },
-      { id: 'chk-4', label: '85g+ protein across meals', category: 'Nutrition', done: true, xp: 30 },
-    ],
-    gamification: {
-      xp: 1210,
-      streakDays: 15,
-      weeklySessionsCompleted: 4,
-      totalSessionsCompleted: 28,
-      lastSessionDate: today,
-    },
-  };
-  meera.badges = computeBadges(meera);
-
+function securityHeaders() {
   return {
-    admin: {
-      id: 'admin-diksha',
-      role: 'admin',
-      name: 'Diksha Verma',
-      title: 'Head Physical & Transformation Coach',
-      email: 'diksha@dikshafit.com',
-      passwordHash: hashPassword('diksha123'),
-    },
-    clients: [ananya, rohan, meera],
-    leads: [],
-    sessions: {},
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'strict-origin-when-cross-origin',
+    'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+    'Content-Security-Policy': [
+      "default-src 'self'",
+      "script-src 'self' https://cdn.jsdelivr.net",
+      "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+      "font-src 'self' https://fonts.gstatic.com",
+      "img-src 'self' data: blob:",
+      "frame-src https://www.youtube.com https://player.vimeo.com",
+      "connect-src 'self'",
+      "frame-ancestors 'none'",
+    ].join('; '),
   };
 }
 
-function loadDb() {
-  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-  if (!fs.existsSync(DB_FILE)) {
-    const seeded = createInitialDb();
-    fs.writeFileSync(DB_FILE, JSON.stringify(seeded, null, 2), 'utf8');
-    return seeded;
-  }
-  try {
-    const raw = fs.readFileSync(DB_FILE, 'utf8');
-    const parsed = JSON.parse(raw);
-    if (!parsed.sessions) parsed.sessions = {};
-    if (!parsed.clients) parsed.clients = [];
-    if (!parsed.leads) parsed.leads = [];
-    return parsed;
-  } catch {
-    const seeded = createInitialDb();
-    fs.writeFileSync(DB_FILE, JSON.stringify(seeded, null, 2), 'utf8');
-    return seeded;
-  }
-}
-
-function saveDb(db) {
-  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2), 'utf8');
-}
-
-function sanitizeClient(client) {
-  const { passwordHash, ...safe } = client;
-  const { flags, needsClearance } = evaluateMedicalClearance(client.medical);
-  return {
-    ...safe,
-    medicalFlags: flags,
-    needsClearance,
-    badges: computeBadges(client),
-  };
-}
-
-function sendJson(res, status, data) {
-  const body = JSON.stringify(data);
+function sendJson(res, status, data, extraHeaders = {}) {
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
+    ...securityHeaders(),
+    ...extraHeaders,
   });
-  res.end(body);
+  res.end(JSON.stringify(data));
 }
 
 function readBody(req) {
@@ -507,384 +170,625 @@ function readBody(req) {
     let raw = '';
     req.on('data', (chunk) => {
       raw += chunk;
-      if (raw.length > 2 * 1024 * 1024) {
-        reject(new Error('Payload too large'));
-      }
+      if (raw.length > 2 * 1024 * 1024) reject(new Error('Payload too large'));
     });
     req.on('end', () => {
       if (!raw) return resolve({});
       try {
         resolve(JSON.parse(raw));
       } catch {
-        reject(new Error('Invalid JSON'));
+        const err = new Error('Invalid JSON payload');
+        err.status = 400;
+        reject(err);
       }
     });
     req.on('error', reject);
   });
 }
 
-function authenticate(req, db) {
-  const header = req.headers.authorization || '';
-  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
-  if (!token || !db.sessions[token]) return null;
-  return { token, session: db.sessions[token] };
+function getClientIp(req) {
+  const fwd = req.headers['x-forwarded-for'];
+  if (typeof fwd === 'string' && fwd.trim()) return fwd.split(',')[0].trim();
+  return req.socket?.remoteAddress || 'unknown';
 }
 
-function getDailyQuote() {
-  const quotes = loadQuotes();
-  const now = new Date();
-  const startOfYear = new Date(now.getFullYear(), 0, 0);
-  const diff = now - startOfYear;
-  const dayOfYear = Math.floor(diff / (1000 * 60 * 60 * 24));
-  const quote = quotes[dayOfYear % quotes.length];
-  return {
-    date: getTodayISO(),
-    dayOfYear,
-    totalQuotes: quotes.length,
-    ...quote,
-  };
+function parseWithSchema(schema, data) {
+  const res = schema.safeParse(data);
+  if (!res.success) {
+    const first = res.error.issues[0];
+    const msg = first ? `${first.path.join('.') || 'input'}: ${first.message}` : 'Validation failed';
+    const err = new Error(msg);
+    err.status = 400;
+    throw err;
+  }
+  return res.data;
 }
 
-const server = http.createServer(async (req, res) => {
-  const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-  const pathname = urlObj.pathname;
+function stripAdminOnlyFields(client) {
+  if (!client) return client;
+  const { safetyFlags, ...safe } = client;
+  return safe;
+}
 
-  if (pathname.startsWith('/api/')) {
-    const db = loadDb();
+function createApp(dbOptions = {}) {
+  const { db, dataDir, dbPath, backupDatabase } = initDb(dbOptions);
 
-    try {
-      if (req.method === 'GET' && pathname === '/api/health') {
-        return sendJson(res, 200, { ok: true, today: getTodayISO(), day: getTodayDayName() });
-      }
+  const server = http.createServer(async (req, res) => {
+    const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+    const pathname = urlObj.pathname;
+    const ip = getClientIp(req);
 
-      if (req.method === 'GET' && pathname === '/api/quote') {
-        return sendJson(res, 200, getDailyQuote());
-      }
+    if (pathname.startsWith('/api/')) {
+      try {
+        const cookies = parseCookies(req);
+        const rawSessionToken = cookies.diksha_session || '';
+        const session = rawSessionToken ? getAuthSession(db, rawSessionToken) : null;
 
-      // Public portfolio only exposes transformations with consentPublic === true
-      if (req.method === 'GET' && pathname === '/api/public/showcase') {
-        const consented = db.clients
-          .filter((c) => c.consentPublic === true)
-          .map((c) => ({
-            name: c.medical?.name ? `${c.medical.name.split(' ')[0]} ${c.medical.name.split(' ')[1]?.[0] || ''}.` : 'Client',
-            primaryGoal: c.goals?.primaryGoal,
-            durationMonths: c.goals?.durationMonths || 5,
-            weeklySessionsTarget: c.goals?.weeklySessionsTarget || 4,
-            startingWeight: c.goals?.startingWeight,
-            currentWeight: c.goals?.currentWeight,
-            targetWeight: c.goals?.targetWeight,
-            weightLog: c.weightLog,
-          }));
-        return sendJson(res, 200, { transformations: consented, quote: getDailyQuote() });
-      }
+        const isMutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method);
+        const csrfExempt = [
+          '/api/auth/login',
+          '/api/auth/signup',
+          '/api/auth/request-password-reset',
+          '/api/auth/reset-password',
+          '/api/auth/verify-email',
+          '/api/leads',
+        ].includes(pathname);
 
-      if (req.method === 'POST' && pathname === '/api/leads') {
-        const body = await readBody(req);
-        const name = String(body.name || '').trim();
-        const phone = String(body.phone || '').trim();
-        const goal = String(body.goal || '').trim();
-        if (!name || !phone) {
-          return sendJson(res, 400, { error: 'Name and phone/WhatsApp are required.' });
-        }
-        db.leads.push({
-          id: `lead-${crypto.randomBytes(4).toString('hex')}`,
-          name,
-          phone,
-          goal,
-          createdAt: new Date().toISOString(),
-        });
-        saveDb(db);
-        return sendJson(res, 201, { ok: true });
-      }
-
-      if (req.method === 'POST' && pathname === '/api/auth/login') {
-        const { email, password } = await readBody(req);
-        const normalizedEmail = String(email || '').trim().toLowerCase();
-
-        if (normalizedEmail === db.admin.email.toLowerCase()) {
-          if (!verifyPassword(String(password || ''), db.admin.passwordHash)) {
-            return sendJson(res, 401, { error: 'Invalid credentials' });
+        if (session && isMutating && !csrfExempt) {
+          const sentCsrf = req.headers['x-csrf-token'];
+          if (!sentCsrf || sentCsrf !== session.csrfToken) {
+            return sendJson(res, 403, { error: 'Invalid or missing CSRF token.' });
           }
-          const token = crypto.randomBytes(24).toString('hex');
-          db.sessions[token] = { userId: db.admin.id, role: 'admin', createdAt: Date.now() };
-          saveDb(db);
+        }
+
+        if (req.method === 'GET' && pathname === '/api/health') {
+          return sendJson(res, 200, { ok: true, today: new Date().toISOString().slice(0, 10) });
+        }
+
+        if (req.method === 'GET' && pathname === '/api/quote') {
+          return sendJson(res, 200, getDailyQuote());
+        }
+
+        if (req.method === 'GET' && pathname === '/api/public/showcase') {
           return sendJson(res, 200, {
-            token,
-            role: 'admin',
-            user: { id: db.admin.id, role: 'admin', name: db.admin.name, title: db.admin.title, email: db.admin.email },
+            transformations: getPublicShowcase(db),
+            quote: getDailyQuote(),
           });
         }
 
-        const client = db.clients.find((c) => c.email.toLowerCase() === normalizedEmail);
-        if (!client || !verifyPassword(String(password || ''), client.passwordHash)) {
-          return sendJson(res, 401, { error: 'Invalid email or password' });
+        if (req.method === 'POST' && pathname === '/api/leads') {
+          const data = parseWithSchema(leadSchema, await readBody(req));
+          createLead(db, data);
+          return sendJson(res, 201, { ok: true });
         }
 
-        const token = crypto.randomBytes(24).toString('hex');
-        db.sessions[token] = { userId: client.id, role: 'client', createdAt: Date.now() };
-        saveDb(db);
-        return sendJson(res, 200, { token, role: 'client', user: sanitizeClient(client) });
-      }
-
-      if (req.method === 'POST' && pathname === '/api/auth/signup') {
-        const body = await readBody(req);
-        const email = String(body.email || '').trim().toLowerCase();
-        const password = String(body.password || '');
-        if (!email || password.length < 4) {
-          return sendJson(res, 400, { error: 'Valid email and password (min 4 chars) are required.' });
-        }
-        if (body.consentAccepted !== true) {
-          return sendJson(res, 400, { error: 'Explicit health-data privacy consent is required before submitting medical history.' });
-        }
-        if (email === db.admin.email.toLowerCase() || db.clients.some((c) => c.email.toLowerCase() === email)) {
-          return sendJson(res, 409, { error: 'An account with this email already exists.' });
-        }
-
-        const medical = body.medical || {};
-        if (!medical.name) {
-          return sendJson(res, 400, { error: 'Full Name is required in the Medical History Review Form.' });
-        }
-
-        const startWeight = Number(body.goals?.startingWeight || parseFloat(medical.weight) || 70);
-        const currentWeight = Number(body.goals?.currentWeight || parseFloat(medical.weight) || startWeight);
-        const targetWeight = Number(body.goals?.targetWeight || Math.max(45, startWeight - 8));
-        const weeklySessionsTarget = Number(body.goals?.weeklySessionsTarget || 4);
-        const preferredTime = body.goals?.preferredTime || '07:00 AM';
-
-        const today = getTodayISO();
-        const newClient = {
-          id: `client-${crypto.randomBytes(6).toString('hex')}`,
-          role: 'client', // Sign-up always creates role='client'
-          email,
-          passwordHash: hashPassword(password),
-          joinedAt: today,
-          consentAt: new Date().toISOString(),
-          consentVersion: CONSENT_VERSION,
-          consentPublic: Boolean(body.consentPublic),
-          timezone: body.timezone || 'Asia/Kolkata',
-          trainerNotes: body.goals?.notes || 'New client intake submitted. Medical review completed.',
-          medical: {
-            ...medical,
-            date: medical.date || today,
-            weight: medical.weight || `${currentWeight} kg`,
-          },
-          goals: {
-            primaryGoal: body.goals?.primaryGoal || 'Fat Loss & Conditioning',
-            startingWeight: startWeight,
-            currentWeight,
-            targetWeight,
-            weeklySessionsTarget,
-            preferredTime,
-            reminderEnabled: true,
-            durationMonths: 1,
-          },
-          weeklySchedule: buildFourDaySplitIncludingToday(preferredTime),
-          weightLog: [{ date: today, weight: currentWeight, note: 'Initial Medical Intake Baseline' }],
-          dailyChecklist: [
-            { id: 'chk-1', label: 'Complete today’s scheduled workout session & watch clips', category: 'Session', done: false, xp: 60 },
-            { id: 'chk-2', label: 'Hit 3.0 L water intake', category: 'Hydration', done: false, xp: 20 },
-            { id: 'chk-3', label: '8,500+ daily steps outside gym', category: 'NEAT', done: false, xp: 25 },
-            { id: 'chk-4', label: 'Hit daily protein target', category: 'Nutrition', done: false, xp: 30 },
-            { id: 'chk-5', label: '10 min post-session mobility & stretch', category: 'Recovery', done: false, xp: 20 },
-          ],
-          gamification: {
-            xp: 100,
-            streakDays: 1,
-            weeklySessionsCompleted: 0,
-            totalSessionsCompleted: 0,
-            lastSessionDate: '',
-          },
-        };
-        newClient.badges = computeBadges(newClient);
-
-        db.clients.push(newClient);
-        const token = crypto.randomBytes(24).toString('hex');
-        db.sessions[token] = { userId: newClient.id, role: 'client', createdAt: Date.now() };
-        saveDb(db);
-
-        return sendJson(res, 201, { token, role: 'client', user: sanitizeClient(newClient) });
-      }
-
-      if (req.method === 'GET' && pathname === '/api/me') {
-        const auth = authenticate(req, db);
-        if (!auth) return sendJson(res, 401, { error: 'Unauthorized' });
-        if (auth.session.role === 'admin') {
-          return sendJson(res, 200, {
-            role: 'admin',
-            user: { id: db.admin.id, role: 'admin', name: db.admin.name, title: db.admin.title, email: db.admin.email },
-          });
-        }
-        const client = db.clients.find((c) => c.id === auth.session.userId);
-        if (!client) return sendJson(res, 404, { error: 'Client not found' });
-        return sendJson(res, 200, { role: 'client', user: sanitizeClient(client) });
-      }
-
-      if (req.method === 'POST' && pathname === '/api/auth/logout') {
-        const auth = authenticate(req, db);
-        if (auth) {
-          delete db.sessions[auth.token];
-          saveDb(db);
-        }
-        return sendJson(res, 200, { ok: true });
-      }
-
-      // Admin-only routes
-      if (req.method === 'GET' && pathname === '/api/admin/clients') {
-        const auth = authenticate(req, db);
-        if (!auth || auth.session.role !== 'admin') {
-          return sendJson(res, 403, { error: 'Admin access required' });
-        }
-        return sendJson(res, 200, { clients: db.clients.map(sanitizeClient), leads: db.leads || [] });
-      }
-
-      const adminExcelMatch = pathname.match(/^\/api\/admin\/clients\/([^/]+)\/excel$/);
-      if (adminExcelMatch && req.method === 'GET') {
-        const auth = authenticate(req, db);
-        if (!auth || auth.session.role !== 'admin') {
-          return sendJson(res, 403, { error: 'Admin-only Excel export endpoint' });
-        }
-        const clientId = decodeURIComponent(adminExcelMatch[1]);
-        const client = db.clients.find((c) => c.id === clientId);
-        if (!client) return sendJson(res, 404, { error: 'Client not found' });
-        return sendJson(res, 200, { client: sanitizeClient(client), exportedAt: new Date().toISOString() });
-      }
-
-      const clientMatch = pathname.match(/^\/api\/clients\/([^/]+)(?:\/(.*))?$/);
-      if (clientMatch) {
-        const auth = authenticate(req, db);
-        if (!auth) return sendJson(res, 401, { error: 'Unauthorized' });
-        const clientId = decodeURIComponent(clientMatch[1]);
-        const subRoute = clientMatch[2] || '';
-        const clientIdx = db.clients.findIndex((c) => c.id === clientId);
-        if (clientIdx === -1) return sendJson(res, 404, { error: 'Client not found' });
-        const client = db.clients[clientIdx];
-
-        const isAllowed = auth.session.role === 'admin' || auth.session.userId === client.id;
-        if (!isAllowed) return sendJson(res, 403, { error: 'Forbidden' });
-
-        if (req.method === 'GET' && subRoute === '') {
-          return sendJson(res, 200, { client: sanitizeClient(client) });
-        }
-
-        if (req.method === 'GET' && subRoute === 'export-json') {
-          return sendJson(res, 200, { exportedAt: new Date().toISOString(), client: sanitizeClient(client) });
-        }
-
-        if (req.method === 'DELETE' && subRoute === '') {
-          db.clients.splice(clientIdx, 1);
-          for (const [tok, sess] of Object.entries(db.sessions)) {
-            if (sess.userId === clientId) delete db.sessions[tok];
+        if (req.method === 'POST' && pathname === '/api/auth/login') {
+          const body = parseWithSchema(loginSchema, await readBody(req));
+          const authRes = authenticateCredentials(db, body.email, body.password, ip);
+          if (!authRes.ok) {
+            return sendJson(res, authRes.status, { error: authRes.error });
           }
-          saveDb(db);
-          return sendJson(res, 200, { deleted: true });
+          const { rawToken, csrfToken } = createAuthSession(db, authRes.user.id);
+          const userPayload =
+            authRes.user.role === 'admin'
+              ? { id: authRes.user.id, role: 'admin', name: authRes.user.name, email: authRes.user.email }
+              : stripAdminOnlyFields(getClientFull(db, authRes.user.id));
+
+          return sendJson(
+            res,
+            200,
+            { role: authRes.user.role, user: userPayload, csrfToken },
+            { 'Set-Cookie': buildAuthCookies(req, rawToken, csrfToken) }
+          );
         }
 
-        if (req.method === 'PUT' && subRoute === '') {
-          const body = await readBody(req);
-          if (body.medical) client.medical = { ...client.medical, ...body.medical };
-          if (body.goals) client.goals = { ...client.goals, ...body.goals };
-          if (typeof body.consentPublic === 'boolean') client.consentPublic = body.consentPublic;
-          if (typeof body.trainerNotes === 'string' && auth.session.role === 'admin') {
-            client.trainerNotes = body.trainerNotes;
+        if (req.method === 'POST' && pathname === '/api/auth/signup') {
+          const body = parseWithSchema(signupSchema, await readBody(req));
+          const client = stripAdminOnlyFields(createClient(db, body));
+          const { rawToken, csrfToken } = createAuthSession(db, client.id);
+          return sendJson(
+            res,
+            201,
+            { role: 'client', user: client, csrfToken },
+            { 'Set-Cookie': buildAuthCookies(req, rawToken, csrfToken) }
+          );
+        }
+
+        if (req.method === 'POST' && pathname === '/api/auth/logout') {
+          if (rawSessionToken) deleteAuthSession(db, rawSessionToken);
+          return sendJson(res, 200, { ok: true }, { 'Set-Cookie': buildAuthCookies(req, '', '', true) });
+        }
+
+        if (req.method === 'POST' && pathname === '/api/auth/request-password-reset') {
+          const { email } = await readBody(req);
+          const user = db.prepare('SELECT id FROM users WHERE email = ?').get(String(email || '').trim().toLowerCase());
+          if (user) {
+            createPasswordReset(db, user.id, 24);
           }
-          client.badges = computeBadges(client);
-          saveDb(db);
-          return sendJson(res, 200, { client: sanitizeClient(client) });
+          // Always return 200 to prevent account enumeration
+          return sendJson(res, 200, { ok: true });
         }
 
-        if (req.method === 'POST' && subRoute === 'weight') {
-          const { weight, note } = await readBody(req);
-          const numeric = Number(weight);
-          if (!Number.isFinite(numeric) || numeric < 25 || numeric > 300) {
-            return sendJson(res, 400, { error: 'Enter a valid weight in kg (25–300).' });
+        if (req.method === 'POST' && pathname === '/api/auth/reset-password') {
+          const { token, newPassword } = await readBody(req);
+          if (!token || String(newPassword || '').length < 10) {
+            return sendJson(res, 400, { error: 'Valid reset token and password (min 10 chars) required.' });
           }
-          const today = getTodayISO();
-          client.goals.currentWeight = Number(numeric.toFixed(1));
-          client.medical.weight = `${client.goals.currentWeight} kg`;
-          client.weightLog.push({
-            date: today,
-            weight: client.goals.currentWeight,
-            note: String(note || 'Check-in update'),
-          });
-          client.gamification.xp += 35;
-          client.badges = computeBadges(client);
-          saveDb(db);
-          return sendJson(res, 200, { client: sanitizeClient(client) });
+          const result = consumePasswordReset(db, token, String(newPassword));
+          if (!result.ok) return sendJson(res, 400, { error: result.error });
+          return sendJson(res, 200, { ok: true });
         }
 
-        if (req.method === 'POST' && subRoute === 'checklist/toggle') {
-          const { itemId } = await readBody(req);
-          const item = (client.dailyChecklist || []).find((i) => i.id === itemId);
-          if (!item) return sendJson(res, 404, { error: 'Checklist item not found' });
-          item.done = !item.done;
-          client.gamification.xp = Math.max(0, client.gamification.xp + (item.done ? item.xp : -item.xp));
-          client.badges = computeBadges(client);
-          saveDb(db);
-          return sendJson(res, 200, { client: sanitizeClient(client) });
+        if (req.method === 'POST' && pathname === '/api/auth/verify-email') {
+          const { token } = await readBody(req);
+          const result = verifyEmailToken(db, String(token || ''));
+          if (!result.ok) return sendJson(res, 400, { error: result.error });
+          return sendJson(res, 200, { ok: true });
         }
 
-        if (req.method === 'POST' && subRoute === 'sessions/complete') {
-          const today = getTodayISO();
-          if (client.gamification.lastSessionDate !== today) {
-            client.gamification.lastSessionDate = today;
-            client.gamification.totalSessionsCompleted += 1;
-            const target = Number(client.goals.weeklySessionsTarget || 4);
-            client.gamification.weeklySessionsCompleted = Math.min(target, client.gamification.weeklySessionsCompleted + 1);
-            client.gamification.streakDays += 1;
-            client.gamification.xp += 80;
+        if (req.method === 'GET' && pathname === '/api/me') {
+          if (!session) return sendJson(res, 401, { error: 'Unauthorized' });
+          if (session.role === 'admin') {
+            return sendJson(res, 200, {
+              role: 'admin',
+              csrfToken: session.csrfToken,
+              user: { id: session.userId, role: 'admin', name: session.name, email: session.email },
+            });
           }
-          const sessionChk = (client.dailyChecklist || []).find((c) => c.category === 'Session');
-          if (sessionChk) sessionChk.done = true;
-          client.badges = computeBadges(client);
-          saveDb(db);
-          return sendJson(res, 200, { client: sanitizeClient(client) });
+          const client = stripAdminOnlyFields(getClientFull(db, session.userId));
+          if (!client) return sendJson(res, 404, { error: 'Client not found' });
+          return sendJson(res, 200, { role: 'client', csrfToken: session.csrfToken, user: client });
         }
 
-        if (req.method === 'PUT' && subRoute === 'plan') {
-          if (auth.session.role !== 'admin') {
-            return sendJson(res, 403, { error: 'Only Diksha (Admin) can update training plans.' });
+        // Dev-only reminder trigger (disabled in production)
+        if (pathname === '/api/dev/trigger-reminder') {
+          if (process.env.NODE_ENV === 'production') {
+            return sendJson(res, 404, { error: 'Not found' });
           }
-          const { weeklySchedule, trainerNotes, goals } = await readBody(req);
-          if (Array.isArray(weeklySchedule)) client.weeklySchedule = weeklySchedule;
-          if (typeof trainerNotes === 'string') client.trainerNotes = trainerNotes;
-          if (goals && typeof goals === 'object') client.goals = { ...client.goals, ...goals };
-          client.badges = computeBadges(client);
-          saveDb(db);
-          return sendJson(res, 200, { client: sanitizeClient(client) });
+          const qUser = urlObj.searchParams.get('user');
+          const qKind = urlObj.searchParams.get('kind') || 'session_morning';
+          const body = req.method === 'POST' ? await readBody(req) : {};
+          const targetId = body.userId || qUser;
+          const kind = body.kind || qKind;
+          if (!targetId) return sendJson(res, 400, { error: 'user / userId is required' });
+          const out = await sendReminderToClient(db, targetId, kind, { quote: getDailyQuote() });
+          if (!out) return sendJson(res, 404, { error: 'Client not found' });
+          return sendJson(res, 200, out);
         }
+
+        // Web Push subscription endpoints
+        if (req.method === 'GET' && pathname === '/api/push/vapid-public-key') {
+          if (!session) return sendJson(res, 401, { error: 'Unauthorized' });
+          return sendJson(res, 200, { publicKey: getPublicVapidKey() });
+        }
+
+        if (req.method === 'POST' && pathname === '/api/push/subscribe') {
+          if (!session || session.role !== 'client') return sendJson(res, 403, { error: 'Client access required' });
+          const sub = parseWithSchema(pushSubscribeSchema, await readBody(req));
+          db.prepare(
+            `INSERT INTO push_subscriptions (id, client_id, endpoint, p256dh, auth, created_at)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(endpoint) DO UPDATE SET client_id = excluded.client_id, p256dh = excluded.p256dh, auth = excluded.auth`
+          ).run(`psub-${randomToken(6)}`, session.userId, sub.endpoint, sub.keys.p256dh, sub.keys.auth, new Date().toISOString());
+          db.prepare('UPDATE reminder_preferences SET push_enabled = 1 WHERE client_id = ?').run(session.userId);
+          return sendJson(res, 201, { subscribed: true });
+        }
+
+        if (req.method === 'POST' && pathname === '/api/push/unsubscribe') {
+          if (!session || session.role !== 'client') return sendJson(res, 403, { error: 'Client access required' });
+          const { endpoint } = await readBody(req);
+          if (endpoint) {
+            db.prepare('DELETE FROM push_subscriptions WHERE client_id = ? AND endpoint = ?').run(session.userId, endpoint);
+          } else {
+            db.prepare('DELETE FROM push_subscriptions WHERE client_id = ?').run(session.userId);
+          }
+          return sendJson(res, 200, { subscribed: false });
+        }
+
+        // Admin-only routes
+        if (pathname.startsWith('/api/admin/')) {
+          if (!session || session.role !== 'admin') {
+            return sendJson(res, 403, { error: 'Admin access required' });
+          }
+
+          if (req.method === 'GET' && pathname === '/api/admin/clients') {
+            const clients = listAllClients(db);
+            const leads = db.prepare('SELECT * FROM leads ORDER BY created_at DESC LIMIT 100').all();
+            writeAuditLog(db, { actorId: session.userId, actorRole: 'admin', action: 'ADMIN_LIST_CLIENTS', ip });
+            return sendJson(res, 200, { clients, leads });
+          }
+
+          if (req.method === 'GET' && pathname === '/api/admin/audit') {
+            const logs = db.prepare('SELECT * FROM audit_log ORDER BY created_at DESC LIMIT 200').all();
+            return sendJson(res, 200, { logs });
+          }
+
+          if (req.method === 'GET' && pathname === '/api/admin/sessions/verification-queue') {
+            const sessions = getPendingSessionsForAdmin(db);
+            return sendJson(res, 200, { sessions });
+          }
+
+          const chkXpMatch = pathname.match(/^\/api\/admin\/checklist-items\/([^/]+)$/);
+          if (chkXpMatch && req.method === 'PUT') {
+            const itemId = decodeURIComponent(chkXpMatch[1]);
+            const { xpAmount } = parseWithSchema(checklistXpSchema, await readBody(req));
+            const ok = adminUpdateChecklistItemXp(db, itemId, xpAmount);
+            if (!ok) return sendJson(res, 404, { error: 'Checklist item not found' });
+            return sendJson(res, 200, { ok: true });
+          }
+
+          if (req.method === 'GET' && pathname === '/api/admin/leaderboard') {
+            recalculateLeaderboards(db);
+            return sendJson(res, 200, { ranked: getAdminLeaderboard(db) });
+          }
+
+          if (req.method === 'POST' && pathname === '/api/admin/client-of-the-week') {
+            const { clientId } = await readBody(req);
+            const target = db
+              .prepare('SELECT user_id, consent_public FROM client_profiles WHERE user_id = ?')
+              .get(String(clientId || ''));
+            if (!target) return sendJson(res, 404, { error: 'Client not found' });
+            if (!target.consent_public) {
+              return sendJson(res, 400, { error: 'Client has not given public showcase consent.' });
+            }
+            const todayIso = new Date().toISOString().slice(0, 10);
+            db.prepare('UPDATE client_profiles SET featured_week_at = NULL').run();
+            db.prepare('UPDATE client_profiles SET featured_week_at = ? WHERE user_id = ?').run(todayIso, target.user_id);
+            writeAuditLog(db, {
+              actorId: session.userId,
+              actorRole: 'admin',
+              action: 'ADMIN_SET_CLIENT_OF_WEEK',
+              targetClientId: target.user_id,
+              ip,
+            });
+            return sendJson(res, 200, { ok: true, featuredClientId: target.user_id });
+          }
+
+          if (req.method === 'POST' && pathname === '/api/admin/challenges') {
+            const c = parseWithSchema(challengeCreateSchema, await readBody(req));
+            const id = `chg-${randomToken(6)}`;
+            db.prepare(
+              `INSERT INTO challenges (id, title, description, metric, target_value, starts_on, ends_on, is_team, badge_id, deleted_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`
+            ).run(id, c.title, c.description, c.metric, c.targetValue, c.startsOn, c.endsOn, c.isTeam ? 1 : 0, c.badgeId);
+            return sendJson(res, 201, { id, challenge: c });
+          }
+
+          if (req.method === 'POST' && pathname === '/api/admin/checkin-codes/regenerate') {
+            const body = await readBody(req);
+            const generated = regenerateCheckinCode(db, {
+              sessionId: body.sessionId || null,
+              adminId: session.userId,
+              ttlMinutes: Number(body.ttlMinutes || 120),
+            });
+            writeAuditLog(db, {
+              actorId: session.userId,
+              actorRole: 'admin',
+              action: 'ADMIN_REGENERATE_CHECKIN_CODE',
+              meta: { sessionId: body.sessionId || null },
+              ip,
+            });
+            return sendJson(res, 201, generated);
+          }
+
+          const sessPatchMatch = pathname.match(/^\/api\/admin\/sessions\/([^/]+)$/);
+          if (sessPatchMatch && req.method === 'PATCH') {
+            const sessionId = decodeURIComponent(sessPatchMatch[1]);
+            const patch = parseWithSchema(adminSessionPatchSchema, await readBody(req));
+            const updated = adminPatchSession(db, sessionId, patch, session.userId, ip);
+            return sendJson(res, 200, { session: updated });
+          }
+
+          const adminExcelMatch = pathname.match(/^\/api\/admin\/(?:clients\/([^/]+)\/excel|export\/client\/([^/]+))$/);
+          if (adminExcelMatch && req.method === 'GET') {
+            const clientId = decodeURIComponent(adminExcelMatch[1] || adminExcelMatch[2]);
+            const out = await buildClientWorkbookBuffer(db, clientId);
+            if (!out) return sendJson(res, 404, { error: 'Client not found' });
+            writeAuditLog(db, {
+              actorId: session.userId,
+              actorRole: 'admin',
+              action: 'ADMIN_EXPORT_EXCEL',
+              targetClientId: clientId,
+              ip,
+            });
+            res.writeHead(200, {
+              'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+              'Content-Disposition': `attachment; filename="${out.filename}"`,
+              'Cache-Control': 'no-store',
+              ...securityHeaders(),
+            });
+            res.end(out.buffer);
+            return;
+          }
+
+          if (req.method === 'GET' && pathname === '/api/admin/export/all') {
+            const idsParam = urlObj.searchParams.get('ids');
+            const ids = idsParam ? idsParam.split(',').map((s) => s.trim()).filter(Boolean) : null;
+            const out = await buildClientsZipBuffer(db, ids);
+            writeAuditLog(db, {
+              actorId: session.userId,
+              actorRole: 'admin',
+              action: 'ADMIN_EXPORT_ZIP',
+              meta: { count: out.count },
+              ip,
+            });
+            res.writeHead(200, {
+              'Content-Type': 'application/zip',
+              'Content-Disposition': `attachment; filename="${out.filename}"`,
+              'Cache-Control': 'no-store',
+              ...securityHeaders(),
+            });
+            res.end(out.buffer);
+            return;
+          }
+
+          const adminPlanMatch = pathname.match(/^\/api\/admin\/clients\/([^/]+)\/plan$/);
+          if (adminPlanMatch && req.method === 'PUT') {
+            const clientId = decodeURIComponent(adminPlanMatch[1]);
+            const patch = parseWithSchema(adminUpdateClientSchema, await readBody(req));
+            const updated = updateClientAdmin(db, clientId, patch, session.userId, ip);
+            if (!updated) return sendJson(res, 404, { error: 'Client not found' });
+            return sendJson(res, 200, { client: updated });
+          }
+
+          const adminRemMatch = pathname.match(/^\/api\/admin\/clients\/([^/]+)\/reminders$/);
+          if (adminRemMatch && req.method === 'GET') {
+            const clientId = decodeURIComponent(adminRemMatch[1]);
+            const logs = db
+              .prepare('SELECT * FROM reminder_log WHERE client_id = ? ORDER BY sent_at DESC LIMIT 50')
+              .all(clientId);
+            return sendJson(res, 200, { reminders: logs });
+          }
+
+          const adminNudgeMatch = pathname.match(/^\/api\/admin\/clients\/([^/]+)\/nudge$/);
+          if (adminNudgeMatch && req.method === 'POST') {
+            const clientId = decodeURIComponent(adminNudgeMatch[1]);
+            const { kind } = await readBody(req);
+            const result = await sendReminderToClient(db, clientId, kind || 'session_morning', { quote: getDailyQuote() });
+            if (!result) return sendJson(res, 404, { error: 'Client not found' });
+            writeAuditLog(db, {
+              actorId: session.userId,
+              actorRole: 'admin',
+              action: 'ADMIN_SEND_NUDGE',
+              targetClientId: clientId,
+              meta: { kind: kind || 'session_morning', result },
+              ip,
+            });
+            return sendJson(res, 200, result);
+          }
+
+          const adminViewMatch = pathname.match(/^\/api\/admin\/clients\/([^/]+)$/);
+          if (adminViewMatch && req.method === 'GET') {
+            const clientId = decodeURIComponent(adminViewMatch[1]);
+            const client = getClientFull(db, clientId);
+            if (!client) return sendJson(res, 404, { error: 'Client not found' });
+            writeAuditLog(db, {
+              actorId: session.userId,
+              actorRole: 'admin',
+              action: 'ADMIN_VIEW_CLIENT',
+              targetClientId: clientId,
+              ip,
+            });
+            return sendJson(res, 200, { client });
+          }
+
+          return sendJson(res, 404, { error: 'Admin route not found' });
+        }
+
+        // Client-scoped routes
+        const clientMatch = pathname.match(/^\/api\/clients\/([^/]+)(?:\/(.*))?$/);
+        if (clientMatch) {
+          if (!session) return sendJson(res, 401, { error: 'Unauthorized' });
+          const clientId = decodeURIComponent(clientMatch[1]);
+          const subRoute = clientMatch[2] || '';
+
+          if (session.role !== 'admin' && session.userId !== clientId) {
+            return sendJson(res, 403, { error: 'Forbidden' });
+          }
+
+          const existing = getClientFull(db, clientId);
+          if (!existing) return sendJson(res, 404, { error: 'Client not found' });
+
+          if (req.method === 'GET' && subRoute === '') {
+            if (session.role === 'admin') {
+              writeAuditLog(db, {
+                actorId: session.userId,
+                actorRole: 'admin',
+                action: 'ADMIN_VIEW_CLIENT',
+                targetClientId: clientId,
+                ip,
+              });
+              return sendJson(res, 200, { client: existing });
+            }
+            return sendJson(res, 200, { client: stripAdminOnlyFields(existing) });
+          }
+
+          if (req.method === 'PUT' && subRoute === '') {
+            const body = await readBody(req);
+            if (session.role === 'client') {
+              const patch = parseWithSchema(clientSelfUpdateSchema, body);
+              const updated = stripAdminOnlyFields(updateClientSelf(db, clientId, patch));
+              return sendJson(res, 200, { client: updated });
+            }
+            const adminPatch = parseWithSchema(adminUpdateClientSchema, body);
+            const updated = updateClientAdmin(db, clientId, adminPatch, session.userId, ip);
+            return sendJson(res, 200, { client: updated });
+          }
+
+          if (req.method === 'GET' && subRoute === 'export-json') {
+            return sendJson(res, 200, { exportedAt: new Date().toISOString(), client: stripAdminOnlyFields(existing) });
+          }
+
+          if (req.method === 'DELETE' && subRoute === '') {
+            if (session.role === 'client') {
+              const { currentPassword } = parseWithSchema(deleteAccountSchema, await readBody(req));
+              const uRow = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(clientId);
+              if (!uRow || !verifyPassword(currentPassword, uRow.password_hash)) {
+                return sendJson(res, 403, { error: 'Incorrect password.' });
+              }
+            }
+            deleteClientAccount(db, clientId, session.userId, session.role, ip);
+            return sendJson(
+              res,
+              200,
+              { deleted: true },
+              session.role === 'client' ? { 'Set-Cookie': buildAuthCookies(req, '', '', true) } : {}
+            );
+          }
+
+          if (req.method === 'POST' && (subRoute === 'measurements' || subRoute === 'weight')) {
+            const data = parseWithSchema(measurementSchema, await readBody(req));
+            const resMeas = addMeasurement(db, clientId, data);
+            const payload = session.role === 'admin' ? getClientFull(db, clientId) : stripAdminOnlyFields(getClientFull(db, clientId));
+            return sendJson(res, 200, { client: payload, levelUp: resMeas?.levelUp || null, newlyUnlocked: resMeas?.newlyUnlocked || [] });
+          }
+
+          if (req.method === 'POST' && subRoute === 'checklist/toggle') {
+            const { itemId } = parseWithSchema(checklistToggleSchema, await readBody(req));
+            const resToggle = toggleChecklistItem(db, clientId, itemId);
+            const payload = session.role === 'admin' ? getClientFull(db, clientId) : stripAdminOnlyFields(getClientFull(db, clientId));
+            return sendJson(res, 200, { client: payload, levelUp: resToggle?.levelUp || null, newlyUnlocked: resToggle?.newlyUnlocked || [] });
+          }
+
+          if (req.method === 'POST' && subRoute === 'clips/watched') {
+            const { percent } = parseWithSchema(clipWatchedSchema, await readBody(req));
+            const resClip = markClipWatched(db, clientId, percent);
+            const payload = session.role === 'admin' ? getClientFull(db, clientId) : stripAdminOnlyFields(getClientFull(db, clientId));
+            return sendJson(res, 200, { client: payload, awarded: resClip?.awarded || 0, levelUp: resClip?.levelUp || null, newlyUnlocked: resClip?.newlyUnlocked || [] });
+          }
+
+          const sessCompleteMatch = subRoute.match(/^sessions\/([^/]+)\/complete$/);
+          if (req.method === 'POST' && sessCompleteMatch) {
+            const sessionId = decodeURIComponent(sessCompleteMatch[1]);
+            const body = await readBody(req);
+            const resSess = clientCompleteSession(db, clientId, sessionId, body.checkinCode || '');
+            const payload = session.role === 'admin' ? getClientFull(db, clientId) : stripAdminOnlyFields(getClientFull(db, clientId));
+            return sendJson(res, 200, { client: payload, session: resSess.session, levelUp: resSess.levelUp || null, newlyUnlocked: resSess.newlyUnlocked || [] });
+          }
+
+          const sessReschedReqMatch = subRoute.match(/^sessions\/([^/]+)\/reschedule-request$/);
+          if (req.method === 'POST' && sessReschedReqMatch) {
+            const sessionId = decodeURIComponent(sessReschedReqMatch[1]);
+            const { note } = parseWithSchema(rescheduleRequestSchema, await readBody(req));
+            const info = db
+              .prepare('UPDATE sessions SET reschedule_requested_at = ?, reschedule_note = ? WHERE id = ? AND client_id = ?')
+              .run(new Date().toISOString(), note, sessionId, clientId);
+            if (info.changes === 0) return sendJson(res, 404, { error: 'Session not found' });
+            return sendJson(res, 200, { client: getClientFull(db, clientId) });
+          }
+
+          if (req.method === 'PUT' && subRoute === 'reminder-preferences') {
+            const prefs = parseWithSchema(reminderPrefsSchema, await readBody(req));
+            const fields = [];
+            const vals = [];
+            if (prefs.pushEnabled !== undefined) { fields.push('push_enabled = ?'); vals.push(prefs.pushEnabled ? 1 : 0); }
+            if (prefs.emailEnabled !== undefined) { fields.push('email_enabled = ?'); vals.push(prefs.emailEnabled ? 1 : 0); }
+            if (prefs.morningTime !== undefined) { fields.push('morning_time = ?'); vals.push(prefs.morningTime); }
+            if (prefs.preSessionMin !== undefined) { fields.push('pre_session_min = ?'); vals.push(prefs.preSessionMin); }
+            if (prefs.restDayNudge !== undefined) { fields.push('rest_day_nudge = ?'); vals.push(prefs.restDayNudge ? 1 : 0); }
+            if (prefs.streakNudge !== undefined) { fields.push('streak_nudge = ?'); vals.push(prefs.streakNudge ? 1 : 0); }
+            if (prefs.quietStart !== undefined) { fields.push('quiet_start = ?'); vals.push(prefs.quietStart); }
+            if (prefs.quietEnd !== undefined) { fields.push('quiet_end = ?'); vals.push(prefs.quietEnd); }
+            if (fields.length > 0) {
+              vals.push(clientId);
+              db.prepare(`UPDATE reminder_preferences SET ${fields.join(', ')} WHERE client_id = ?`).run(...vals);
+            }
+            return sendJson(res, 200, { client: getClientFull(db, clientId) });
+          }
+
+          if (req.method === 'GET' && subRoute === 'leaderboard') {
+            const board = urlObj.searchParams.get('board') || 'week';
+            const league = urlObj.searchParams.get('league') || 'all';
+            return sendJson(res, 200, getLeaderboardView(db, { boardType: board, viewerClientId: clientId, leagueFilter: league }));
+          }
+
+          if (req.method === 'POST' && subRoute === 'leaderboard/leave') {
+            leaveLeaderboard(db, clientId);
+            return sendJson(res, 200, { client: stripAdminOnlyFields(getClientFull(db, clientId)) });
+          }
+
+          if (req.method === 'GET' && subRoute === 'challenges') {
+            return sendJson(res, 200, { challenges: listChallengesForClient(db, clientId) });
+          }
+
+          const chgJoinMatch = subRoute.match(/^challenges\/([^/]+)\/join$/);
+          if (req.method === 'POST' && chgJoinMatch) {
+            const challengeId = decodeURIComponent(chgJoinMatch[1]);
+            const body = await readBody(req);
+            const challenges = joinChallenge(db, clientId, challengeId, body.teamName || null);
+            return sendJson(res, 200, { challenges });
+          }
+
+          if (req.method === 'GET' && subRoute === 'calendar.ics') {
+            const icsContent = buildSessionsIcs(existing);
+            res.writeHead(200, {
+              'Content-Type': 'text/calendar; charset=utf-8',
+              'Content-Disposition': 'attachment; filename="diksha-sessions.ics"',
+              'Cache-Control': 'no-store',
+              ...securityHeaders(),
+            });
+            res.end(icsContent);
+            return;
+          }
+
+          return sendJson(res, 404, { error: 'Client route not found' });
+        }
+
+        return sendJson(res, 404, { error: 'API route not found' });
+      } catch (err) {
+        const status = Number(err.status) || 500;
+        return sendJson(res, status, { error: err.message || 'Internal server error' });
       }
-
-      return sendJson(res, 404, { error: 'API route not found' });
-    } catch (err) {
-      return sendJson(res, 500, { error: err.message || 'Internal server error' });
     }
-  }
 
-  let relPath = pathname === '/' ? '/index.html' : pathname;
-  relPath = path.normalize(relPath).replace(/^(\.\.[/\\])+/, '');
-  let filePath = path.join(PUBLIC_DIR, relPath);
+    let relPath = pathname === '/' ? '/index.html' : pathname;
+    relPath = path.normalize(relPath).replace(/^(\.\.[/\\])+/, '');
+    let filePath = path.join(PUBLIC_DIR, relPath);
 
-  if (!filePath.startsWith(PUBLIC_DIR) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
-    filePath = path.join(PUBLIC_DIR, 'index.html');
-  }
+    if (!filePath.startsWith(PUBLIC_DIR) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+      filePath = path.join(PUBLIC_DIR, 'index.html');
+    }
 
-  const ext = path.extname(filePath).toLowerCase();
-  res.writeHead(200, {
-    'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
-    'Cache-Control': 'no-store',
+    const ext = path.extname(filePath).toLowerCase();
+    res.writeHead(200, {
+      'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+      'Cache-Control': 'no-store',
+      ...securityHeaders(),
+    });
+    fs.createReadStream(filePath).pipe(res);
   });
-  fs.createReadStream(filePath).pipe(res);
-});
+
+  // 1-minute reminder worker
+  if (!dbOptions.disableScheduler) {
+    const reminderTimer = setInterval(() => {
+      evaluateDueReminders(db, new Date(), { quote: getDailyQuote() }).catch(() => {});
+    }, 60 * 1000);
+    reminderTimer.unref();
+  }
+
+  // Nightly maintenance timer (missed sessions + weekly goal close + leaderboard recalculation + VACUUM INTO backup)
+  const maintenanceTimer = setInterval(() => {
+    try {
+      markPastSessionsMissed(db);
+      closeWeeklyGoals(db);
+      recalculateLeaderboards(db);
+      backupDatabase();
+    } catch {
+      // keep background maintenance resilient without leaking details
+    }
+  }, 6 * 60 * 60 * 1000);
+  maintenanceTimer.unref();
+
+  return { server, db, dataDir, dbPath, backupDatabase };
+}
 
 if (require.main === module) {
-  server.listen(PORT, () => {
-    console.log(`Diksha Fitness Platform running at http://localhost:${PORT}`);
+  const app = createApp();
+  app.server.listen(PORT, () => {
+    console.log(`Diksha Fitness Platform listening on http://localhost:${PORT}`);
   });
 }
 
 module.exports = {
-  server,
-  computeBadges,
-  evaluateMedicalClearance,
-  buildFourDaySplitIncludingToday,
+  createApp,
 };

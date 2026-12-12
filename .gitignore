@@ -1,5 +1,8 @@
 node_modules/
 data/db.json
+data/db.json.migrated
+data/*.sqlite*
+data/backups/
 .env
 .env.local
 *.log
