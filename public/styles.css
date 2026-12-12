@@ -40,12 +40,19 @@ html {
 body {
   margin: 0;
   min-height: 100vh;
+  min-height: 100dvh;
   background: var(--bg-obsidian);
   color: var(--ink-white);
   font-size: 16px;
   line-height: 1.55;
   overflow-x: hidden;
+  overscroll-behavior-y: contain;
   -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: rgba(255, 255, 255, 0.08);
+}
+
+button, a, input, select, textarea, summary {
+  touch-action: manipulation;
 }
 
 :focus-visible {
@@ -278,6 +285,7 @@ button {
   position: sticky;
   top: 66px;
   height: calc(100vh - 66px);
+  height: calc(100dvh - 66px);
   width: 100%;
   overflow: hidden;
   z-index: 2;
@@ -1996,20 +2004,24 @@ button {
     left: 0;
     right: 0;
     z-index: 950;
-    background: var(--paper);
+    background: rgba(255, 255, 255, 0.96);
+    backdrop-filter: blur(12px);
     border-top: 1.5px solid var(--ink);
     display: grid;
     grid-template-columns: repeat(5, 1fr);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
   }
   .mbt-btn {
     border: 0;
     border-right: 1px solid var(--g-200);
-    background: var(--paper);
+    background: transparent;
     color: var(--ink);
-    font-size: 0.8rem;
+    font-size: 0.78rem;
     font-weight: 600;
-    padding: 0.9rem 0.25rem;
+    min-height: 48px;
+    padding: 0.75rem 0.25rem;
     cursor: pointer;
+    transition: background 0.16s cubic-bezier(0.22, 1, 0.36, 1), color 0.16s cubic-bezier(0.22, 1, 0.36, 1);
   }
   .mbt-btn:last-child {
     border-right: 0;
@@ -2095,4 +2107,137 @@ button {
   .nav-links {
     display: none;
   }
+  .toast-stack {
+    bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px));
+    right: 0.75rem;
+    left: 0.75rem;
+    max-width: none;
+  }
+}
+
+/* Mobile-first phones (<= 640px): smooth GPU surfaces, large touch targets, zero horizontal squeeze */
+@media (max-width: 640px) {
+  .topbar-inner {
+    height: 60px;
+    gap: 0.5rem;
+  }
+  .view {
+    padding-top: 60px;
+  }
+  .bm-viewport {
+    top: 60px;
+    height: calc(100vh - 60px);
+    height: calc(100dvh - 60px);
+  }
+  .bm-panel {
+    padding: 0.9rem 0.85rem 4.2rem;
+  }
+  .bm-pocket,
+  .bm-pocket-light {
+    width: 100%;
+    padding: 1.1rem;
+    max-height: calc(100dvh - 10rem);
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .bm-xl {
+    font-size: clamp(2rem, 9.5vw, 2.8rem);
+  }
+  .bm-lg {
+    font-size: clamp(1.7rem, 8vw, 2.3rem);
+  }
+  .bm-stage-controls {
+    bottom: 0.65rem;
+    width: calc(100% - 1.5rem);
+    gap: 0.45rem;
+    flex-wrap: wrap;
+  }
+  .bm-progress-dots .dot {
+    min-height: 34px;
+    padding: 0.3rem 0.55rem;
+  }
+  .brand {
+    font-size: 0.88rem;
+    letter-spacing: 0.08em;
+  }
+  .brand-sub {
+    display: none;
+  }
+  .session-pill {
+    font-size: 0.66rem;
+    padding: 0.35rem 0.5rem;
+    cursor: pointer;
+    min-height: 36px;
+    display: inline-flex;
+    align-items: center;
+  }
+  .container {
+    width: calc(100% - 1.25rem);
+  }
+  .auth-shell,
+  .dashboard-shell {
+    padding-top: 1.25rem;
+  }
+  .card-panel,
+  .dash-hero {
+    padding: 1.15rem;
+  }
+  .dash-hero {
+    gap: 1.1rem;
+  }
+  .dash-hero-stats {
+    width: 100%;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.65rem;
+  }
+  .form-grid-2 {
+    grid-template-columns: 1fr;
+  }
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+    min-height: 44px;
+  }
+  .tab-btn,
+  .btn-solid-sm,
+  .btn-solid-lg,
+  .btn-solid-light,
+  .btn-outline-sm,
+  .btn-outline-lg,
+  .btn-outline-dark {
+    min-height: 44px;
+  }
+  .med-yn-item {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.5rem;
+  }
+  .modal-backdrop {
+    padding: 0.75rem;
+    align-items: flex-end;
+  }
+  .modal-card {
+    width: 100%;
+    max-height: calc(100dvh - 1.5rem);
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    padding: 1.25rem;
+  }
+  .trophy-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .cta-band-actions {
+    width: 100%;
+  }
+  .cta-band-actions > button {
+    flex: 1 1 auto;
+  }
+}
+
+button:active,
+.tab-btn:active,
+.mbt-btn:active,
+.trophy-card:active {
+  transform: scale(0.985);
 }

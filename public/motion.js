@@ -42,17 +42,22 @@
     return chars;
   }
 
+  const isMobileViewport = () =>
+    window.innerWidth <= 768 ||
+    (window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+
   function initAmbientCanvas() {
     const canvas = document.getElementById('bm-bg-canvas');
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
+    const portfolioView = document.getElementById('view-portfolio');
     let w = (canvas.width = window.innerWidth);
     let h = (canvas.height = window.innerHeight);
 
     window.addEventListener('resize', () => {
       w = canvas.width = window.innerWidth;
       h = canvas.height = window.innerHeight;
-    });
+    }, { passive: true });
 
     // Deterministic monochrome geometric field (<= 28 particles per Bang Motion §1b)
     const particles = Array.from({ length: 28 }, (_, idx) => ({
@@ -64,8 +69,21 @@
     }));
 
     let t = 0;
-    function render() {
-      t += 0.012;
+    let lastDraw = 0;
+    function render(now = 0) {
+      requestAnimationFrame(render);
+      if (document.hidden || (portfolioView && portfolioView.classList.contains('hidden'))) {
+        return;
+      }
+      const mobile = isMobileViewport();
+      if (mobile && now - lastDraw < 32) {
+        return;
+      }
+      if (window.scrollY > window.innerHeight * 4.1) {
+        return;
+      }
+      lastDraw = now;
+      t += mobile ? 0.018 : 0.012;
       ctx.clearRect(0, 0, w, h);
 
       // Subtle architectural rings breathing deterministically
@@ -91,17 +109,17 @@
 
       // Restrained monochrome particles
       ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
-      for (const p of particles) {
+      const step = mobile ? 2 : 1;
+      for (let i = 0; i < particles.length; i += step) {
+        const p = particles[i];
         const x = p.bx * w + Math.sin(t * p.speed + p.phase) * 26;
         const y = p.by * h + Math.cos(t * p.speed + p.phase) * 18;
         ctx.beginPath();
         ctx.arc(x, y, p.r, 0, Math.PI * 2);
         ctx.fill();
       }
-
-      requestAnimationFrame(render);
     }
-    render();
+    requestAnimationFrame(render);
   }
 
   function initBangMotion() {
@@ -138,6 +156,13 @@
     const s3Chars = splitElementText(document.querySelector('#bm-scene-3 .bm-headline'));
     const s4Chars = splitElementText(document.querySelector('#bm-scene-4 .bm-headline'));
 
+    const applyBlurX = (val) => {
+      if (blurX && !isMobileViewport()) blurX.setAttribute('stdDeviation', val);
+    };
+    const applyBlurY = (val) => {
+      if (blurY && !isMobileViewport()) blurY.setAttribute('stdDeviation', val);
+    };
+
     // Scene 1 opening kinetic entrance (autoplay on load)
     const introTl = gsap.timeline();
     if (s1Chars.length) {
@@ -152,13 +177,11 @@
           ease: 'power4.out',
           stagger: 0.018,
           onUpdate() {
-            if (blurY) {
-              const p = Math.max(0, 1 - this.progress() * 1.6);
-              blurY.setAttribute('stdDeviation', `0 ${Number((p * 14).toFixed(2))}`);
-            }
+            const p = Math.max(0, 1 - this.progress() * 1.6);
+            applyBlurY(`0 ${Number((p * 14).toFixed(2))}`);
           },
           onComplete() {
-            if (blurY) blurY.setAttribute('stdDeviation', '0 0');
+            applyBlurY('0 0');
           },
         }
       );
@@ -193,13 +216,11 @@
         duration: 2.2,
         ease: 'power2.inOut',
         onUpdate() {
-          if (blurX) {
-            const bell = Math.sin(this.progress() * Math.PI);
-            blurX.setAttribute('stdDeviation', `${(bell * 16).toFixed(2)} 0`);
-          }
+          const bell = Math.sin(this.progress() * Math.PI);
+          applyBlurX(`${(bell * 16).toFixed(2)} 0`);
         },
         onComplete() {
-          if (blurX) blurX.setAttribute('stdDeviation', '0 0');
+          applyBlurX('0 0');
         },
       })
       .fromTo(
@@ -230,13 +251,11 @@
         duration: 2.2,
         ease: 'power2.inOut',
         onUpdate() {
-          if (blurX) {
-            const bell = Math.sin(this.progress() * Math.PI);
-            blurX.setAttribute('stdDeviation', `${(bell * 16).toFixed(2)} 0`);
-          }
+          const bell = Math.sin(this.progress() * Math.PI);
+          applyBlurX(`${(bell * 16).toFixed(2)} 0`);
         },
         onComplete() {
-          if (blurX) blurX.setAttribute('stdDeviation', '0 0');
+          applyBlurX('0 0');
         },
       })
       .fromTo(
@@ -258,13 +277,11 @@
         duration: 2.2,
         ease: 'power2.inOut',
         onUpdate() {
-          if (blurX) {
-            const bell = Math.sin(this.progress() * Math.PI);
-            blurX.setAttribute('stdDeviation', `${(bell * 16).toFixed(2)} 0`);
-          }
+          const bell = Math.sin(this.progress() * Math.PI);
+          applyBlurX(`${(bell * 16).toFixed(2)} 0`);
         },
         onComplete() {
-          if (blurX) blurX.setAttribute('stdDeviation', '0 0');
+          applyBlurX('0 0');
         },
       })
       .fromTo(
@@ -285,7 +302,7 @@
       trigger: track,
       start: 'top top',
       end: 'bottom bottom',
-      scrub: 0.8,
+      scrub: isMobileViewport() ? 0.35 : 0.8,
       onUpdate(self) {
         if (!isAutoplaying) {
           master.progress(self.progress);

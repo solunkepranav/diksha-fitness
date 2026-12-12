@@ -1360,6 +1360,11 @@
       }
     });
 
+    $('#topbar-user-pill')?.addEventListener('click', () => {
+      if (!state.user) return;
+      setView(state.role === 'admin' ? 'admin' : 'client');
+    });
+
     $('#topbar-logout-btn')?.addEventListener('click', async () => {
       await api('/api/auth/logout', { method: 'POST' }).catch(() => {});
       state.csrfToken = '';
