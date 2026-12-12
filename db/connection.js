@@ -9,8 +9,19 @@ function resolveDataDir(customDir) {
 function openDatabase(options = {}) {
   const databaseUrl = options.databaseUrl || process.env.DATABASE_URL || '';
   if (databaseUrl) {
-    const { Pool } = require('@neondatabase/serverless');
-    const pool = new Pool({ connectionString: databaseUrl });
+    let pool;
+    if (databaseUrl.includes('.neon.tech')) {
+      const { Pool } = require('@neondatabase/serverless');
+      pool = new Pool({ connectionString: databaseUrl });
+    } else {
+      const { Pool } = require('pg');
+      const isLocal = /localhost|127\.0\.0\.1/i.test(databaseUrl);
+      pool = new Pool({
+        connectionString: databaseUrl,
+        max: 3,
+        ssl: isLocal ? false : { rejectUnauthorized: false },
+      });
+    }
     const db = createPostgresAdapter(pool);
     return { db, dialect: 'postgres', dataDir: null, dbPath: null };
   }
