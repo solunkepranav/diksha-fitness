@@ -2,27 +2,29 @@ const { randomToken, hashPassword } = require('../lib/crypto');
 const { getUserLocalDate } = require('../lib/time');
 const { createClient } = require('./repositories/clientsRepo');
 
-function seedDemoDataIfEnabled(db) {
+async function seedDemoDataIfEnabled(db) {
   if (process.env.SEED_DEMO !== '1') return false;
 
-  const existing = db.prepare('SELECT COUNT(*) AS cnt FROM users WHERE is_sample = 1').get();
+  const existing = await db.get('SELECT COUNT(*) AS cnt FROM users WHERE is_sample = 1');
   if (Number(existing?.cnt || 0) > 0) return false;
 
   const demoAdminPass = process.env.ADMIN_PASSWORD || 'dikshaDemo#2026!';
   const demoAdminEmail = (process.env.ADMIN_EMAIL || 'diksha@dikshafit.com').toLowerCase();
-  const hasAdmin = db.prepare("SELECT id FROM users WHERE role = 'admin'").get();
+  const hasAdmin = await db.get("SELECT id FROM users WHERE role = 'admin'");
   if (!hasAdmin) {
     const nowIso = new Date().toISOString();
-    db.prepare(
+    await db.run(
       `INSERT INTO users (id, role, email, password_hash, name, timezone, email_verified, must_reset_password, is_sample, created_at, updated_at)
-       VALUES ('admin-diksha', 'admin', ?, ?, 'Diksha Verma', 'Asia/Kolkata', 1, 0, 1, ?, ?)`
-    ).run(demoAdminEmail, hashPassword(demoAdminPass), nowIso, nowIso);
+       VALUES ('admin-diksha', 'admin', ?, ?, 'Diksha Verma', 'Asia/Kolkata', 1, 0, 1, ?, ?)
+       ON CONFLICT (id) DO NOTHING`,
+      [demoAdminEmail, hashPassword(demoAdminPass), nowIso, nowIso]
+    );
   }
 
   const demoClientPass = process.env.DEMO_CLIENT_PASSWORD || 'clientDemo#2026!';
   const todayLocal = getUserLocalDate('Asia/Kolkata');
 
-  const ananya = createClient(
+  const ananya = await createClient(
     db,
     {
       email: 'ananya@dikshafit.com',
@@ -82,7 +84,6 @@ function seedDemoDataIfEnabled(db) {
     }
   );
 
-  // Add historical measurements so derived currentWeight is 69 kg
   const hist = [
     { date: '2026-08-12', weight: 81.4, note: 'Month 1 — 4/4 sessions' },
     { date: '2026-09-12', weight: 77.8, note: 'Month 2 — strength up' },
@@ -91,13 +92,14 @@ function seedDemoDataIfEnabled(db) {
     { date: todayLocal, weight: 69.0, note: 'Month 5 — 69 kg check-in' },
   ];
   for (const h of hist) {
-    db.prepare(
+    await db.run(
       `INSERT INTO measurements (id, client_id, recorded_date, weight_kg, note, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`
-    ).run(`meas-${randomToken(6)}`, ananya.id, h.date, h.weight, h.note, new Date().toISOString());
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [`meas-${randomToken(6)}`, ananya.id, h.date, h.weight, h.note, new Date().toISOString()]
+    );
   }
 
-  createClient(
+  await createClient(
     db,
     {
       email: 'rohan@dikshafit.com',

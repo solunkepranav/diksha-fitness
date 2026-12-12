@@ -7,27 +7,33 @@ const { ensureAdminFromEnv } = require('./repositories/usersRepo');
 const { importLegacyJsonIfPresent } = require('./import-legacy');
 const { seedDemoDataIfEnabled } = require('./seedDemo');
 
-function initDb(options = {}) {
-  const { db, dataDir, dbPath } = openDatabase(options);
+async function initDb(options = {}) {
+  const { db, dialect, dataDir, dbPath } = openDatabase(options);
   try {
-    runMigrations(db);
-    ensureDefaultClips(db);
-    ensureDefaultChecklistItems(db);
-    ensureBadgeCatalog(db);
-    ensureDefaultChallenges(db);
+    await runMigrations(db);
+    await ensureDefaultClips(db);
+    await ensureDefaultChecklistItems(db);
+    await ensureBadgeCatalog(db);
+    await ensureDefaultChallenges(db);
 
-    if (!options.skipLegacyImport) {
-      importLegacyJsonIfPresent(db, dataDir);
+    if (dialect === 'sqlite' && !options.skipLegacyImport && dataDir) {
+      await importLegacyJsonIfPresent(db, dataDir);
     }
 
-    ensureAdminFromEnv(db);
-    seedDemoDataIfEnabled(db);
-    markPastSessionsMissed(db);
-    recalculateLeaderboards(db);
+    await ensureAdminFromEnv(db);
+    await seedDemoDataIfEnabled(db);
+    await markPastSessionsMissed(db);
+    await recalculateLeaderboards(db);
 
-    return { db, dataDir, dbPath, backupDatabase: () => backupDatabase(db, dataDir) };
+    return {
+      db,
+      dialect,
+      dataDir,
+      dbPath,
+      backupDatabase: () => backupDatabase(db, dataDir),
+    };
   } catch (err) {
-    db.close();
+    await db.close();
     throw err;
   }
 }

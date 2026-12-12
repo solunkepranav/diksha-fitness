@@ -13,14 +13,15 @@ const DEFAULT_CLIPS = [
   { id: 'clip-hiit-burpee', title: 'Low-Impact Conditioning Flow', presetKey: 'hiit-burpee', cues: 'Steady pace, braced plank.' },
 ];
 
-function ensureDefaultClips(db) {
+async function ensureDefaultClips(db) {
   const nowIso = new Date().toISOString();
-  const stmt = db.prepare(
-    `INSERT OR IGNORE INTO clips (id, title, preset_key, video_url, thumbnail_url, duration_sec, cues, is_rest_day, created_at)
-     VALUES (?, ?, ?, '', '', 45, ?, 0, ?)`
-  );
   for (const c of DEFAULT_CLIPS) {
-    stmt.run(c.id, c.title, c.presetKey, c.cues, nowIso);
+    await db.run(
+      `INSERT INTO clips (id, title, preset_key, video_url, thumbnail_url, duration_sec, cues, is_rest_day, created_at)
+       VALUES (?, ?, ?, '', '', 45, ?, 0, ?)
+       ON CONFLICT (id) DO NOTHING`,
+      [c.id, c.title, c.presetKey, c.cues, nowIso]
+    );
   }
 }
 
@@ -107,8 +108,8 @@ function buildDefaultRecurringPlan(preferredTime = '07:00 AM', timezone = 'Asia/
   }));
 }
 
-function generateUpcomingSessions(db, clientId, recurringPlan, timezone = 'Asia/Kolkata', weeks = 8) {
-  ensureDefaultClips(db);
+async function generateUpcomingSessions(db, clientId, recurringPlan, timezone = 'Asia/Kolkata', weeks = 8) {
+  await ensureDefaultClips(db);
   const tz = normalizeTimezone(timezone);
   const todayLocal = getUserLocalDate(tz);
   const nowIso = new Date().toISOString();
@@ -116,12 +117,6 @@ function generateUpcomingSessions(db, clientId, recurringPlan, timezone = 'Asia/
   for (const item of recurringPlan || []) {
     if (item && item.day) planByDay.set(item.day, item);
   }
-
-  const insertStmt = db.prepare(
-    `INSERT OR IGNORE INTO sessions (
-       id, client_id, starts_at, duration_min, title, plan_json, mode, location, clip_id, status, created_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', ?)`
-  );
 
   const totalDays = weeks * 7;
   for (let offset = 0; offset < totalDays; offset++) {
@@ -132,87 +127,95 @@ function generateUpcomingSessions(db, clientId, recurringPlan, timezone = 'Asia/
 
     const startsAt = localDateTimeToUtcIso(dateStr, tmpl.time || '07:00 AM', tz);
     const clipId = `clip-${tmpl.clipPreset || 'squat-lunge'}`;
-    insertStmt.run(
-      `sess-${randomToken(7)}`,
-      clientId,
-      startsAt,
-      Number(tmpl.durationMin || 45),
-      tmpl.focus || 'Training Session',
-      JSON.stringify({ exercises: tmpl.exercises || [], clipUrl: tmpl.clipUrl || '', notes: tmpl.notes || '' }),
-      tmpl.mode || 'gym',
-      tmpl.location || 'Diksha Studio',
-      DEFAULT_CLIPS.some((c) => c.id === clipId) ? clipId : 'clip-squat-lunge',
-      nowIso
+    await db.run(
+      `INSERT INTO sessions (
+         id, client_id, starts_at, duration_min, title, plan_json, mode, location, clip_id, status, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', ?)
+       ON CONFLICT (client_id, starts_at) DO NOTHING`,
+      [
+        `sess-${randomToken(7)}`,
+        clientId,
+        startsAt,
+        Number(tmpl.durationMin || 45),
+        tmpl.focus || 'Training Session',
+        JSON.stringify({ exercises: tmpl.exercises || [], clipUrl: tmpl.clipUrl || '', notes: tmpl.notes || '' }),
+        tmpl.mode || 'gym',
+        tmpl.location || 'Diksha Studio',
+        DEFAULT_CLIPS.some((c) => c.id === clipId) ? clipId : 'clip-squat-lunge',
+        nowIso,
+      ]
     );
   }
 }
 
-function markPastSessionsMissed(db, nowDate = new Date()) {
-  const cutoffIso = nowDate.toISOString();
-  const info = db
-    .prepare(
-      `UPDATE sessions
-       SET status = 'missed'
-       WHERE status = 'scheduled'
-         AND datetime(starts_at, '+' || duration_min || ' minutes') < datetime(?)`
-    )
-    .run(cutoffIso);
-  return info.changes;
+async function markPastSessionsMissed(db, nowDate = new Date()) {
+  const cutoffMs = nowDate.getTime();
+  const scheduled = await db.all("SELECT id, starts_at, duration_min FROM sessions WHERE status = 'scheduled'");
+  let changed = 0;
+  for (const s of scheduled) {
+    const endMs = new Date(s.starts_at).getTime() + Number(s.duration_min || 45) * 60 * 1000;
+    if (endMs < cutoffMs) {
+      const info = await db.run("UPDATE sessions SET status = 'missed' WHERE id = ? AND status = 'scheduled'", [s.id]);
+      changed += info.changes;
+    }
+  }
+  return changed;
 }
 
-function awardSessionVerifiedXp(db, clientId, sessionId) {
-  const user = db.prepare('SELECT timezone FROM users WHERE id = ?').get(clientId);
+async function awardSessionVerifiedXp(db, clientId, sessionId) {
+  const user = await db.get('SELECT timezone FROM users WHERE id = ?', [clientId]);
   const eventDate = getUserLocalDate(user?.timezone || 'Asia/Kolkata');
 
-  db.prepare(
+  await db.run(
     `INSERT INTO daily_activity (client_id, activity_date, had_session)
      VALUES (?, ?, 1)
-     ON CONFLICT(client_id, activity_date) DO UPDATE SET had_session = 1`
-  ).run(clientId, eventDate);
+     ON CONFLICT(client_id, activity_date) DO UPDATE SET had_session = 1`,
+    [clientId, eventDate]
+  );
 
-  const res = awardXp(db, clientId, {
+  const res = await awardXp(db, clientId, {
     amount: 100,
     reason: 'session_verified',
     refId: `session:${sessionId}`,
     eventDate,
   });
-  recalculateLeaderboards(db);
+  await recalculateLeaderboards(db);
   return res;
 }
 
-function regenerateCheckinCode(db, { sessionId = null, adminId = null, ttlMinutes = 120 }) {
+async function regenerateCheckinCode(db, { sessionId = null, adminId = null, ttlMinutes = 120 }) {
   const code = String(Math.floor(100000 + Math.random() * 900000));
   const now = new Date();
   const expiresAt = new Date(now.getTime() + ttlMinutes * 60 * 1000).toISOString();
   const id = `chkcode-${randomToken(6)}`;
 
-  db.prepare(
+  await db.run(
     `INSERT INTO gym_checkin_codes (
        id, session_id, code_hash, valid_from, expires_at, max_attempts, failed_attempts, locked_until, regenerated_by, created_at
-     ) VALUES (?, ?, ?, ?, ?, 5, 0, NULL, ?, ?)`
-  ).run(id, sessionId, sha256(code), now.toISOString(), expiresAt, adminId, now.toISOString());
+     ) VALUES (?, ?, ?, ?, ?, 5, 0, NULL, ?, ?)`,
+    [id, sessionId, sha256(code), now.toISOString(), expiresAt, adminId, now.toISOString()]
+  );
 
   return { id, code, expiresAt };
 }
 
-function clientCompleteSession(db, clientId, sessionId, checkinCode = '') {
-  const sess = db.prepare('SELECT * FROM sessions WHERE id = ? AND client_id = ?').get(sessionId, clientId);
+async function clientCompleteSession(db, clientId, sessionId, checkinCode = '') {
+  const sess = await db.get('SELECT * FROM sessions WHERE id = ? AND client_id = ?', [sessionId, clientId]);
   if (!sess) {
     const err = new Error('Session not found.');
     err.status = 404;
     throw err;
   }
-  if (sess.status === 'completed') return sess;
+  if (sess.status === 'completed') return { session: sess, awarded: 0, levelUp: null, newlyUnlocked: [] };
 
   const nowIso = new Date().toISOString();
   if (checkinCode) {
-    const codeRow = db
-      .prepare(
-        `SELECT * FROM gym_checkin_codes
-         WHERE (session_id = ? OR session_id IS NULL) AND expires_at > ?
-         ORDER BY created_at DESC LIMIT 1`
-      )
-      .get(sessionId, nowIso);
+    const codeRow = await db.get(
+      `SELECT * FROM gym_checkin_codes
+       WHERE (session_id = ? OR session_id IS NULL) AND expires_at > ?
+       ORDER BY created_at DESC LIMIT 1`,
+      [sessionId, nowIso]
+    );
 
     if (!codeRow) {
       const err = new Error('No active gym check-in code available.');
@@ -227,80 +230,83 @@ function clientCompleteSession(db, clientId, sessionId, checkinCode = '') {
     if (sha256(String(checkinCode).trim()) !== codeRow.code_hash) {
       const fails = Number(codeRow.failed_attempts) + 1;
       const locked = fails >= Number(codeRow.max_attempts) ? new Date(Date.now() + 15 * 60 * 1000).toISOString() : null;
-      db.prepare('UPDATE gym_checkin_codes SET failed_attempts = ?, locked_until = ? WHERE id = ?').run(
+      await db.run('UPDATE gym_checkin_codes SET failed_attempts = ?, locked_until = ? WHERE id = ?', [
         fails,
         locked,
-        codeRow.id
-      );
+        codeRow.id,
+      ]);
       const err = new Error('Invalid gym check-in code.');
       err.status = 400;
       throw err;
     }
 
-    let xpRes = { awarded: 0, levelUp: null };
-    const tx = db.transaction(() => {
-      db.prepare(
-        `UPDATE sessions SET status = 'completed', checkin_code_used = ?, completed_at = ? WHERE id = ?`
-      ).run(codeRow.id, nowIso, sessionId);
-      xpRes = awardSessionVerifiedXp(db, clientId, sessionId);
+    let xpRes = { awarded: 0, levelUp: null, newlyUnlocked: [] };
+    await db.transaction(async (tx) => {
+      await tx.run(
+        `UPDATE sessions SET status = 'completed', checkin_code_used = ?, completed_at = ? WHERE id = ?`,
+        [codeRow.id, nowIso, sessionId]
+      );
+      xpRes = await awardSessionVerifiedXp(tx, clientId, sessionId);
     });
-    tx();
-    return { session: db.prepare('SELECT * FROM sessions WHERE id = ?').get(sessionId), ...xpRes };
-  } else {
-    // Without a check-in code, client cannot self-award XP: moves to pending_verification
-    db.prepare("UPDATE sessions SET status = 'pending_verification' WHERE id = ?").run(sessionId);
-    return { session: db.prepare('SELECT * FROM sessions WHERE id = ?').get(sessionId), awarded: 0, levelUp: null };
+    return { session: await db.get('SELECT * FROM sessions WHERE id = ?', [sessionId]), ...xpRes };
   }
+
+  await db.run("UPDATE sessions SET status = 'pending_verification' WHERE id = ?", [sessionId]);
+  return {
+    session: await db.get('SELECT * FROM sessions WHERE id = ?', [sessionId]),
+    awarded: 0,
+    levelUp: null,
+    newlyUnlocked: [],
+  };
 }
 
-function getPendingSessionsForAdmin(db) {
+async function getPendingSessionsForAdmin(db) {
   const todayLocal = getUserLocalDate('Asia/Kolkata');
-  return db
-    .prepare(
-      `SELECT s.*, u.name AS client_name, u.email AS client_email, u.timezone AS client_timezone
-       FROM sessions s
-       JOIN users u ON u.id = s.client_id
-       WHERE s.status = 'pending_verification'
-          OR (s.status = 'scheduled' AND substr(s.starts_at, 1, 10) = ?)
-       ORDER BY s.starts_at ASC`
-    )
-    .all(todayLocal);
+  return db.all(
+    `SELECT s.*, u.name AS client_name, u.email AS client_email, u.timezone AS client_timezone
+     FROM sessions s
+     JOIN users u ON u.id = s.client_id
+     WHERE s.status = 'pending_verification'
+        OR (s.status = 'scheduled' AND SUBSTR(s.starts_at, 1, 10) = ?)
+     ORDER BY s.starts_at ASC`,
+    [todayLocal]
+  );
 }
 
-function adminPatchSession(db, sessionId, patch, adminId, ip) {
-  const sess = db.prepare('SELECT * FROM sessions WHERE id = ?').get(sessionId);
+async function adminPatchSession(db, sessionId, patch, adminId, ip) {
+  const sess = await db.get('SELECT * FROM sessions WHERE id = ?', [sessionId]);
   if (!sess) {
     const err = new Error('Session not found.');
     err.status = 404;
     throw err;
   }
 
-  const tx = db.transaction(() => {
-    // Reschedule creates a linked replacement row and sets rescheduled_to_id
+  await db.transaction(async (tx) => {
     if (patch.startsAt && patch.startsAt !== sess.starts_at) {
       const newId = `sess-${randomToken(7)}`;
       const nowIso = new Date().toISOString();
-      db.prepare(
+      await tx.run(
         `INSERT INTO sessions (
            id, client_id, starts_at, duration_min, title, plan_json, mode, location, clip_id, status, trainer_note, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', ?, ?)`
-      ).run(
-        newId,
-        sess.client_id,
-        patch.startsAt,
-        patch.durationMin ?? sess.duration_min,
-        patch.title ?? sess.title,
-        sess.plan_json,
-        patch.mode ?? sess.mode,
-        patch.location ?? sess.location,
-        sess.clip_id,
-        patch.trainerNote ?? sess.trainer_note,
-        nowIso
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', ?, ?)`,
+        [
+          newId,
+          sess.client_id,
+          patch.startsAt,
+          patch.durationMin ?? sess.duration_min,
+          patch.title ?? sess.title,
+          sess.plan_json,
+          patch.mode ?? sess.mode,
+          patch.location ?? sess.location,
+          sess.clip_id,
+          patch.trainerNote ?? sess.trainer_note,
+          nowIso,
+        ]
       );
-      db.prepare("UPDATE sessions SET status = 'rescheduled', rescheduled_to_id = ? WHERE id = ?").run(
+      await tx.run("UPDATE sessions SET status = 'rescheduled', rescheduled_to_id = ? WHERE id = ?", [
         newId,
-        sessionId
-      );
+        sessionId,
+      ]);
     } else {
       const updates = [];
       const args = [];
@@ -320,11 +326,11 @@ function adminPatchSession(db, sessionId, patch, adminId, ip) {
       }
       if (updates.length > 0) {
         args.push(sessionId);
-        db.prepare(`UPDATE sessions SET ${updates.join(', ')} WHERE id = ?`).run(...args);
+        await tx.run(`UPDATE sessions SET ${updates.join(', ')} WHERE id = ?`, args);
       }
       if (patch.status === 'completed') {
-        awardSessionVerifiedXp(db, sess.client_id, sessionId);
-        writeAuditLog(db, {
+        await awardSessionVerifiedXp(tx, sess.client_id, sessionId);
+        await writeAuditLog(tx, {
           actorId: adminId,
           actorRole: 'admin',
           action: 'ADMIN_VERIFY_SESSION',
@@ -336,8 +342,7 @@ function adminPatchSession(db, sessionId, patch, adminId, ip) {
     }
   });
 
-  tx();
-  return db.prepare('SELECT * FROM sessions WHERE id = ?').get(sessionId);
+  return db.get('SELECT * FROM sessions WHERE id = ?', [sessionId]);
 }
 
 module.exports = {

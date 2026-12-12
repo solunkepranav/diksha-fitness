@@ -41,40 +41,42 @@ function evaluateMedicalClearance(medical = {}) {
   return { needsClearance, clearanceFlags: flags };
 }
 
-function appendMedicalVersion(db, clientId, medical, createdBy) {
-  const latest = db
-    .prepare('SELECT COALESCE(MAX(version_num), 0) AS max_v FROM medical_history_versions WHERE client_id = ?')
-    .get(clientId);
+async function appendMedicalVersion(db, clientId, medical, createdBy) {
+  const latest = await db.get(
+    'SELECT COALESCE(MAX(version_num), 0) AS max_v FROM medical_history_versions WHERE client_id = ?',
+    [clientId]
+  );
   const nextVersion = Number(latest?.max_v || 0) + 1;
   const { enc, iv, tag } = encryptJson(medical);
   const { needsClearance, clearanceFlags } = evaluateMedicalClearance(medical);
   const flagsJson = JSON.stringify(clearanceFlags);
   const nowIso = new Date().toISOString();
 
-  db.prepare(
+  await db.run(
     `INSERT INTO medical_history_versions (
        id, client_id, version_num, medical_enc, medical_iv, medical_tag,
        needs_clearance, clearance_flags_json, created_by, created_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    `mhv-${randomToken(8)}`,
-    clientId,
-    nextVersion,
-    enc,
-    iv,
-    tag,
-    needsClearance ? 1 : 0,
-    flagsJson,
-    createdBy,
-    nowIso
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      `mhv-${randomToken(8)}`,
+      clientId,
+      nextVersion,
+      enc,
+      iv,
+      tag,
+      needsClearance ? 1 : 0,
+      flagsJson,
+      createdBy,
+      nowIso,
+    ]
   );
 
   return { enc, iv, tag, needsClearance, clearanceFlags, flagsJson, versionNum: nextVersion };
 }
 
-function createClient(db, payload, options = {}) {
+async function createClient(db, payload, options = {}) {
   const email = String(payload.email).trim().toLowerCase();
-  const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
+  const existing = await db.get('SELECT id FROM users WHERE LOWER(email) = LOWER(?)', [email]);
   if (existing) {
     const err = new Error('An account with this email already exists.');
     err.status = 409;
@@ -99,27 +101,28 @@ function createClient(db, payload, options = {}) {
     date: payload.medical.date || todayLocal,
   };
 
-  const tx = db.transaction(() => {
-    db.prepare(
+  await db.transaction(async (tx) => {
+    await tx.run(
       `INSERT INTO users (
          id, role, email, password_hash, name, timezone, email_verified, must_reset_password, is_sample, created_at, updated_at
-       ) VALUES (?, 'client', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
-      userId,
-      email,
-      passwordHash,
-      medicalObj.name,
-      tz,
-      options.emailVerified ? 1 : 0,
-      options.mustResetPassword ? 1 : 0,
-      options.isSample ? 1 : 0,
-      options.joinedAt ? `${options.joinedAt}T00:00:00.000Z` : nowIso,
-      nowIso
+       ) VALUES (?, 'client', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        userId,
+        email,
+        passwordHash,
+        medicalObj.name,
+        tz,
+        options.emailVerified ? 1 : 0,
+        options.mustResetPassword ? 1 : 0,
+        options.isSample ? 1 : 0,
+        options.joinedAt ? `${options.joinedAt}T00:00:00.000Z` : nowIso,
+        nowIso,
+      ]
     );
 
-    const { enc, iv, tag, needsClearance, flagsJson } = appendMedicalVersion(db, userId, medicalObj, userId);
+    const { enc, iv, tag, needsClearance, flagsJson } = await appendMedicalVersion(tx, userId, medicalObj, userId);
 
-    db.prepare(
+    await tx.run(
       `INSERT INTO client_profiles (
          user_id, telephone, dob, height_cm, emergency_contact, emergency_relationship, address, emergency_phone,
          physician_name, physician_specialty, physician_address, physician_phone,
@@ -127,143 +130,140 @@ function createClient(db, payload, options = {}) {
          consent_at, consent_version, consent_public, public_quote,
          primary_goal, starting_weight_kg, target_weight_kg, weekly_sessions_target, preferred_time,
          recurring_plan_json, trainer_notes, duration_months
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
-      userId,
-      medicalObj.telephone || '',
-      medicalObj.dob || '',
-      medicalObj.height || '',
-      medicalObj.emergencyContact || '',
-      medicalObj.relationship || '',
-      medicalObj.address || '',
-      medicalObj.phone || '',
-      medicalObj.physician || '',
-      medicalObj.specialty || '',
-      medicalObj.physicianAddress || '',
-      medicalObj.physicianPhone || '',
-      enc,
-      iv,
-      tag,
-      needsClearance ? 1 : 0,
-      flagsJson,
-      options.consentAt || nowIso,
-      CONSENT_VERSION,
-      payload.consentPublic ? 1 : 0,
-      options.publicQuote || null,
-      payload.goals.primaryGoal || 'Fat Loss & Lean Tone',
-      startW,
-      targetW,
-      weeklyTarget,
-      preferredTime,
-      JSON.stringify(recurringPlan),
-      options.trainerNotes || payload.goals.notes || '',
-      Number(options.durationMonths || 1)
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        userId,
+        medicalObj.telephone || '',
+        medicalObj.dob || '',
+        medicalObj.height || '',
+        medicalObj.emergencyContact || '',
+        medicalObj.relationship || '',
+        medicalObj.address || '',
+        medicalObj.phone || '',
+        medicalObj.physician || '',
+        medicalObj.specialty || '',
+        medicalObj.physicianAddress || '',
+        medicalObj.physicianPhone || '',
+        enc,
+        iv,
+        tag,
+        needsClearance ? 1 : 0,
+        flagsJson,
+        options.consentAt || nowIso,
+        CONSENT_VERSION,
+        payload.consentPublic ? 1 : 0,
+        options.publicQuote || null,
+        payload.goals.primaryGoal || 'Fat Loss & Lean Tone',
+        startW,
+        targetW,
+        weeklyTarget,
+        preferredTime,
+        JSON.stringify(recurringPlan),
+        options.trainerNotes || payload.goals.notes || '',
+        Number(options.durationMonths || 1),
+      ]
     );
 
-    // Seed initial measurement row so currentWeight is always derived from measurements
     const initialWeight = Number(options.initialCurrentWeight ?? startW);
-    db.prepare(
+    await tx.run(
       `INSERT INTO measurements (id, client_id, recorded_date, weight_kg, note, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`
-    ).run(`meas-${randomToken(6)}`, userId, todayLocal, initialWeight, 'Initial intake measurement', nowIso);
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [`meas-${randomToken(6)}`, userId, todayLocal, initialWeight, 'Initial intake measurement', nowIso]
+    );
 
-    db.prepare('INSERT INTO reminder_preferences (client_id, morning_time) VALUES (?, ?)').run(userId, '07:00');
+    await tx.run('INSERT INTO reminder_preferences (client_id, morning_time) VALUES (?, ?)', [userId, '07:00']);
 
-    // Deterministic baseline XP event
-    db.prepare(
+    await tx.run(
       `INSERT INTO xp_events (id, client_id, amount, reason, ref_id, event_date, created_at)
-       VALUES (?, ?, 100, 'profile_complete', ?, ?, ?)`
-    ).run(`xpe-${randomToken(6)}`, userId, `profile:${userId}`, todayLocal, nowIso);
+       VALUES (?, ?, 100, 'profile_complete', ?, ?, ?)`,
+      [`xpe-${randomToken(6)}`, userId, `profile:${userId}`, todayLocal, nowIso]
+    );
 
-    generateUpcomingSessions(db, userId, recurringPlan, tz, 8);
-    rebuildGamification(db, userId);
+    await generateUpcomingSessions(tx, userId, recurringPlan, tz, 8);
+    await rebuildGamification(tx, userId);
 
     if (!options.emailVerified) {
-      createEmailVerification(db, userId);
+      await createEmailVerification(tx, userId);
     }
   });
 
-  tx();
   return getClientFull(db, userId);
 }
 
-function getClientFull(db, clientId) {
-  const row = db
-    .prepare(
-      `SELECT u.id, u.role, u.email, u.name, u.timezone, u.email_verified, u.must_reset_password, u.is_sample, u.created_at,
-              p.*
-       FROM users u
-       JOIN client_profiles p ON p.user_id = u.id
-       WHERE u.id = ? AND u.role = 'client'`
-    )
-    .get(clientId);
+async function getClientFull(db, clientId) {
+  const row = await db.get(
+    `SELECT u.id, u.role, u.email, u.name, u.timezone, u.email_verified, u.must_reset_password, u.is_sample, u.created_at,
+            p.*
+     FROM users u
+     JOIN client_profiles p ON p.user_id = u.id
+     WHERE u.id = ? AND u.role = 'client'`,
+    [clientId]
+  );
 
   if (!row) return null;
 
   const medical = decryptJson(row.medical_enc, row.medical_iv, row.medical_tag);
   const derivedAge = computeAgeFromDob(row.dob);
-  const measurements = db
-    .prepare('SELECT id, recorded_date, weight_kg, waist_cm, chest_cm, hip_cm, arm_cm, note, created_at FROM measurements WHERE client_id = ? ORDER BY recorded_date ASC, created_at ASC')
-    .all(clientId);
+  const measurements = await db.all(
+    'SELECT id, recorded_date, weight_kg, waist_cm, chest_cm, hip_cm, arm_cm, note, created_at FROM measurements WHERE client_id = ? ORDER BY recorded_date ASC, created_at ASC',
+    [clientId]
+  );
   const latestMeas = measurements[measurements.length - 1];
   const currentWeight = latestMeas ? Number(latestMeas.weight_kg) : Number(row.starting_weight_kg);
 
-  // Checklist items + today's logs (resets daily by client's timezone!)
   const todayLocal = getUserLocalDate(row.timezone || 'Asia/Kolkata');
-  const checklistItems = db
-    .prepare(
-      `SELECT ci.id, ci.label, ci.category, ci.xp_amount,
-              CASE WHEN cl.done_at IS NOT NULL THEN 1 ELSE 0 END AS done,
-              cl.done_at
-       FROM checklist_items ci
-       LEFT JOIN checklist_logs cl
-         ON cl.item_id = ci.id AND cl.client_id = ? AND cl.log_date = ?
-       WHERE (ci.client_id IS NULL OR ci.client_id = ?)
-         AND ci.active = 1
-         AND ci.deleted_at IS NULL
-       ORDER BY ci.sort_order ASC, ci.id ASC`
-    )
-    .all(clientId, todayLocal, clientId);
+  const checklistItems = await db.all(
+    `SELECT ci.id, ci.label, ci.category, ci.xp_amount,
+            CASE WHEN cl.done_at IS NOT NULL THEN 1 ELSE 0 END AS done,
+            cl.done_at
+     FROM checklist_items ci
+     LEFT JOIN checklist_logs cl
+       ON cl.item_id = ci.id AND cl.client_id = ? AND cl.log_date = ?
+     WHERE (ci.client_id IS NULL OR ci.client_id = ?)
+       AND ci.active = 1
+       AND ci.deleted_at IS NULL
+     ORDER BY ci.sort_order ASC, ci.id ASC`,
+    [clientId, todayLocal, clientId]
+  );
 
-  // Dated sessions (upcoming + recent)
-  const sessions = db
-    .prepare(
-      `SELECT s.*, c.preset_key AS clip_preset, c.video_url AS clip_video_url, c.title AS clip_title, c.cues AS clip_cues
-       FROM sessions s
-       LEFT JOIN clips c ON c.id = s.clip_id
-       WHERE s.client_id = ?
-       ORDER BY s.starts_at ASC`
-    )
-    .all(clientId)
-    .map((s) => ({
-      id: s.id,
-      clientId: s.client_id,
-      startsAt: s.starts_at,
-      localDate: getUserLocalDate(row.timezone || 'Asia/Kolkata', new Date(s.starts_at)),
-      durationMin: s.duration_min,
-      title: s.title,
-      plan: JSON.parse(s.plan_json || '{}'),
-      mode: s.mode,
-      location: s.location,
-      clipId: s.clip_id,
-      clipPreset: s.clip_preset || 'squat-lunge',
-      clipUrl: s.clip_video_url || '',
-      status: s.status,
-      verifiedByTrainer: Boolean(s.verified_by_trainer),
-      completedAt: s.completed_at,
-      trainerNote: s.trainer_note,
-      rescheduledToId: s.rescheduled_to_id,
-    }));
+  const rawSessions = await db.all(
+    `SELECT s.*, c.preset_key AS clip_preset, c.video_url AS clip_video_url, c.title AS clip_title, c.cues AS clip_cues
+     FROM sessions s
+     LEFT JOIN clips c ON c.id = s.clip_id
+     WHERE s.client_id = ?
+     ORDER BY s.starts_at ASC`,
+    [clientId]
+  );
+
+  const sessions = rawSessions.map((s) => ({
+    id: s.id,
+    clientId: s.client_id,
+    startsAt: s.starts_at,
+    localDate: getUserLocalDate(row.timezone || 'Asia/Kolkata', new Date(s.starts_at)),
+    durationMin: s.duration_min,
+    title: s.title,
+    plan: JSON.parse(s.plan_json || '{}'),
+    mode: s.mode,
+    location: s.location,
+    clipId: s.clip_id,
+    clipPreset: s.clip_preset || 'squat-lunge',
+    clipUrl: s.clip_video_url || '',
+    status: s.status,
+    verifiedByTrainer: Boolean(s.verified_by_trainer),
+    completedAt: s.completed_at,
+    trainerNote: s.trainer_note,
+    rescheduledToId: s.rescheduled_to_id,
+  }));
 
   const lvl = levelFor(row.xp_total);
   const clearanceFlags = JSON.parse(row.clearance_flags_json || '[]');
   const recurringPlan = JSON.parse(row.recurring_plan_json || '[]');
 
-  // Weekly progress derived directly from real dated sessions in current Mon-Sun week
   const wp = weeklyProgress(sessions, row.timezone || 'Asia/Kolkata', new Date(), row.weekly_sessions_target);
-  const activityRows = db
-    .prepare('SELECT activity_date, had_checklist, had_session, had_clip, used_rest_token FROM daily_activity WHERE client_id = ? ORDER BY activity_date ASC')
-    .all(clientId);
+  const activityRows = await db.all(
+    'SELECT activity_date, had_checklist, had_session, had_clip, used_rest_token FROM daily_activity WHERE client_id = ? ORDER BY activity_date ASC',
+    [clientId]
+  );
   const streakInfo = computeStreak(activityRows, todayLocal, row.timezone || 'Asia/Kolkata');
   const safetyFlags = computeSafetyFlags({
     measurements,
@@ -272,10 +272,10 @@ function getClientFull(db, clientId) {
     timezone: row.timezone || 'Asia/Kolkata',
   });
 
-  const remPrefs = db.prepare('SELECT * FROM reminder_preferences WHERE client_id = ?').get(clientId) || {};
-  const pushCountRow = db.prepare('SELECT COUNT(*) AS cnt FROM push_subscriptions WHERE client_id = ?').get(clientId);
+  const remPrefs = (await db.get('SELECT * FROM reminder_preferences WHERE client_id = ?', [clientId])) || {};
+  const pushCountRow = await db.get('SELECT COUNT(*) AS cnt FROM push_subscriptions WHERE client_id = ?', [clientId]);
   const trainerWhatsapp = process.env.TRAINER_WHATSAPP || '';
-  const { badges } = evaluateBadges(db, clientId);
+  const { badges } = await evaluateBadges(db, clientId);
 
   return {
     id: row.id,
@@ -360,28 +360,22 @@ function getClientFull(db, clientId) {
       quietEnd: remPrefs.quiet_end || '06:00',
       hasPushSubscription: Number(pushCountRow?.cnt || 0) > 0,
     },
-    trainerWhatsAppLink: buildWaMeLink(trainerWhatsapp, `Hi Diksha, checking in about my training schedule.`),
+    trainerWhatsAppLink: buildWaMeLink(trainerWhatsapp, 'Hi Diksha, checking in about my training schedule.'),
   };
 }
 
-function isInCurrentIsoWeek(dateStr, todayLocal) {
-  const toMonday = (ds) => {
-    const [y, m, d] = ds.split('-').map(Number);
-    const dt = new Date(Date.UTC(y, m - 1, d));
-    const day = dt.getUTCDay() || 7;
-    dt.setUTCDate(dt.getUTCDate() - (day - 1));
-    return dt.toISOString().slice(0, 10);
-  };
-  return toMonday(dateStr) === toMonday(todayLocal);
+async function listAllClients(db) {
+  const rows = await db.all("SELECT id FROM users WHERE role = 'client' ORDER BY created_at DESC");
+  const out = [];
+  for (const r of rows) {
+    const c = await getClientFull(db, r.id);
+    if (c) out.push(c);
+  }
+  return out;
 }
 
-function listAllClients(db) {
-  const rows = db.prepare("SELECT id FROM users WHERE role = 'client' ORDER BY created_at DESC").all();
-  return rows.map((r) => getClientFull(db, r.id)).filter(Boolean);
-}
-
-function updateClientSelf(db, clientId, patch) {
-  const current = getClientFull(db, clientId);
+async function updateClientSelf(db, clientId, patch) {
+  const current = await getClientFull(db, clientId);
   if (!current) return null;
 
   if (patch.displayAlias !== undefined) {
@@ -392,44 +386,56 @@ function updateClientSelf(db, clientId, patch) {
       throw err;
     }
     patch.displayAlias = check.value;
+    if (patch.displayAlias) {
+      const conflict = await db.get(
+        'SELECT user_id FROM client_profiles WHERE LOWER(display_alias) = LOWER(?) AND user_id != ?',
+        [patch.displayAlias, clientId]
+      );
+      if (conflict) {
+        const err = new Error('That display alias is already taken.');
+        err.status = 409;
+        throw err;
+      }
+    }
   }
 
-  const tx = db.transaction(() => {
+  await db.transaction(async (tx) => {
     if (patch.timezone) {
-      db.prepare('UPDATE users SET timezone = ?, updated_at = ? WHERE id = ?').run(
+      await tx.run('UPDATE users SET timezone = ?, updated_at = ? WHERE id = ?', [
         normalizeTimezone(patch.timezone),
         new Date().toISOString(),
-        clientId
-      );
+        clientId,
+      ]);
     }
 
     if (patch.medical && Object.keys(patch.medical).length > 0) {
       const mergedMedical = { ...current.medical, ...patch.medical };
       delete mergedMedical.age;
       delete mergedMedical.weight;
-      const { enc, iv, tag, needsClearance, flagsJson } = appendMedicalVersion(db, clientId, mergedMedical, clientId);
-      db.prepare(
+      const { enc, iv, tag, needsClearance, flagsJson } = await appendMedicalVersion(tx, clientId, mergedMedical, clientId);
+      await tx.run(
         `UPDATE client_profiles
          SET medical_enc = ?, medical_iv = ?, medical_tag = ?, needs_clearance = ?, clearance_flags_json = ?,
              dob = COALESCE(?, dob), height_cm = COALESCE(?, height_cm), telephone = COALESCE(?, telephone)
-         WHERE user_id = ?`
-      ).run(
-        enc,
-        iv,
-        tag,
-        needsClearance ? 1 : 0,
-        flagsJson,
-        patch.medical.dob || null,
-        patch.medical.height || null,
-        patch.medical.telephone || null,
-        clientId
+         WHERE user_id = ?`,
+        [
+          enc,
+          iv,
+          tag,
+          needsClearance ? 1 : 0,
+          flagsJson,
+          patch.medical.dob || null,
+          patch.medical.height || null,
+          patch.medical.telephone || null,
+          clientId,
+        ]
       );
       if (patch.medical.name) {
-        db.prepare('UPDATE users SET name = ?, updated_at = ? WHERE id = ?').run(
+        await tx.run('UPDATE users SET name = ?, updated_at = ? WHERE id = ?', [
           patch.medical.name,
           new Date().toISOString(),
-          clientId
-        );
+          clientId,
+        ]);
       }
     }
 
@@ -458,37 +464,26 @@ function updateClientSelf(db, clientId, patch) {
 
     if (updates.length > 0) {
       params.push(clientId);
-      db.prepare(`UPDATE client_profiles SET ${updates.join(', ')} WHERE user_id = ?`).run(...params);
+      await tx.run(`UPDATE client_profiles SET ${updates.join(', ')} WHERE user_id = ?`, params);
     }
 
     if (patch.leaderboardOptIn === false) {
-      leaveLeaderboard(db, clientId);
+      await leaveLeaderboard(tx, clientId);
     }
   });
 
-  try {
-    tx();
-  } catch (err) {
-    if (String(err.message).includes('UNIQUE constraint failed: client_profiles.display_alias')) {
-      const e = new Error('That display alias is already taken.');
-      e.status = 409;
-      throw e;
-    }
-    throw err;
-  }
-
   if (patch.leaderboardOptIn === true || patch.displayAlias !== undefined) {
-    recalculateLeaderboards(db);
+    await recalculateLeaderboards(db);
   }
 
   return getClientFull(db, clientId);
 }
 
-function updateClientAdmin(db, clientId, patch, adminId, ip) {
-  const existing = getClientFull(db, clientId);
+async function updateClientAdmin(db, clientId, patch, adminId, ip) {
+  const existing = await getClientFull(db, clientId);
   if (!existing) return null;
 
-  const tx = db.transaction(() => {
+  await db.transaction(async (tx) => {
     const sets = [];
     const args = [];
     if (typeof patch.trainerNotes === 'string') {
@@ -524,19 +519,19 @@ function updateClientAdmin(db, clientId, patch, adminId, ip) {
 
     if (sets.length > 0) {
       args.push(clientId);
-      db.prepare(`UPDATE client_profiles SET ${sets.join(', ')} WHERE user_id = ?`).run(...args);
+      await tx.run(`UPDATE client_profiles SET ${sets.join(', ')} WHERE user_id = ?`, args);
     }
 
     if (Array.isArray(patch.recurringPlan)) {
       const nowIso = new Date().toISOString();
-      db.prepare("DELETE FROM sessions WHERE client_id = ? AND status = 'scheduled' AND starts_at > ?").run(
+      await tx.run("DELETE FROM sessions WHERE client_id = ? AND status = 'scheduled' AND starts_at > ?", [
         clientId,
-        nowIso
-      );
-      generateUpcomingSessions(db, clientId, patch.recurringPlan, existing.timezone, 8);
+        nowIso,
+      ]);
+      await generateUpcomingSessions(tx, clientId, patch.recurringPlan, existing.timezone, 8);
     }
 
-    writeAuditLog(db, {
+    await writeAuditLog(tx, {
       actorId: adminId,
       actorRole: 'admin',
       action: 'ADMIN_UPDATE_PLAN',
@@ -546,19 +541,17 @@ function updateClientAdmin(db, clientId, patch, adminId, ip) {
     });
   });
 
-  tx();
   return getClientFull(db, clientId);
 }
 
-function deleteClientAccount(db, clientId, actorId, actorRole, ip) {
-  const tx = db.transaction(() => {
-    // Immediately scrub public quote & consent before cascade delete
-    db.prepare('UPDATE client_profiles SET consent_public = 0, public_quote = NULL WHERE user_id = ?').run(clientId);
-    db.prepare('DELETE FROM leaderboard_snapshots WHERE client_id = ?').run(clientId);
-    const info = db.prepare("DELETE FROM users WHERE id = ? AND role = 'client'").run(clientId);
+async function deleteClientAccount(db, clientId, actorId, actorRole, ip) {
+  return db.transaction(async (tx) => {
+    await tx.run('UPDATE client_profiles SET consent_public = 0, public_quote = NULL WHERE user_id = ?', [clientId]);
+    await tx.run('DELETE FROM leaderboard_snapshots WHERE client_id = ?', [clientId]);
+    const info = await tx.run("DELETE FROM users WHERE id = ? AND role = 'client'", [clientId]);
     if (info.changes === 0) return false;
 
-    writeAuditLog(db, {
+    await writeAuditLog(tx, {
       actorId,
       actorRole,
       action: 'ACCOUNT_DELETE',
@@ -568,26 +561,22 @@ function deleteClientAccount(db, clientId, actorId, actorRole, ip) {
     });
     return true;
   });
-
-  return tx();
 }
 
-function getPublicShowcase(db) {
-  const includeSamples = process.env.SEED_DEMO === '1';
-  const rows = db
-    .prepare(
-      `SELECT u.id, u.name, u.is_sample,
-              p.duration_months, p.starting_weight_kg, p.public_quote, p.featured_week_at,
-              (SELECT m.weight_kg FROM measurements m WHERE m.client_id = u.id ORDER BY m.recorded_date DESC, m.created_at DESC LIMIT 1) AS ending_weight
-       FROM users u
-       JOIN client_profiles p ON p.user_id = u.id
-       WHERE u.role = 'client' AND p.consent_public = 1
-         AND (? = 1 OR u.is_sample = 0)
-       ORDER BY (p.featured_week_at IS NOT NULL) DESC, p.featured_week_at DESC, u.created_at ASC`
-    )
-    .all(includeSamples ? 1 : 0);
+async function getPublicShowcase(db) {
+  const includeSamples = process.env.SEED_DEMO === '1' ? 1 : 0;
+  const rows = await db.all(
+    `SELECT u.id, u.name, u.is_sample,
+            p.duration_months, p.starting_weight_kg, p.public_quote, p.featured_week_at,
+            (SELECT m.weight_kg FROM measurements m WHERE m.client_id = u.id ORDER BY m.recorded_date DESC, m.created_at DESC LIMIT 1) AS ending_weight
+     FROM users u
+     JOIN client_profiles p ON p.user_id = u.id
+     WHERE u.role = 'client' AND p.consent_public = 1
+       AND (? = 1 OR u.is_sample = 0)
+     ORDER BY CASE WHEN p.featured_week_at IS NOT NULL THEN 0 ELSE 1 END, p.featured_week_at DESC, u.created_at ASC`,
+    [includeSamples]
+  );
 
-  // Never return weightLog or medical details
   return rows.map((r) => {
     const parts = String(r.name || 'Client').trim().split(/\s+/);
     const firstInitial = parts.length > 1 ? `${parts[0]} ${parts[1][0]}.` : parts[0];

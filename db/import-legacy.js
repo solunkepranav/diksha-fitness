@@ -12,7 +12,7 @@ const LEGACY_SEEDED_EMAILS = new Set([
   'diksha@dikshafit.com',
 ]);
 
-function importLegacyJsonIfPresent(db, dataDir) {
+async function importLegacyJsonIfPresent(db, dataDir) {
   const legacyPath = path.join(dataDir, 'db.json');
   if (!fs.existsSync(legacyPath)) return { imported: 0, skipped: 0 };
 
@@ -33,7 +33,7 @@ function importLegacyJsonIfPresent(db, dataDir) {
       continue;
     }
 
-    const exists = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
+    const exists = await db.get('SELECT id FROM users WHERE LOWER(email) = LOWER(?)', [email]);
     if (exists) {
       skipped += 1;
       continue;
@@ -41,11 +41,11 @@ function importLegacyJsonIfPresent(db, dataDir) {
 
     const med = client.medical || {};
     const goals = client.goals || {};
-    const created = createClient(
+    const created = await createClient(
       db,
       {
         email,
-        password: randomToken(24), // Never import legacy passwordHash
+        password: randomToken(24),
         consentAccepted: true,
         consentPublic: false,
         timezone: client.timezone || 'Asia/Kolkata',
@@ -72,7 +72,7 @@ function importLegacyJsonIfPresent(db, dataDir) {
       {
         id: client.id,
         unusablePassword: true,
-        mustResetPassword: true, // Force password reset for imported clients
+        mustResetPassword: true,
         emailVerified: false,
         consentAt: client.consentAt || new Date().toISOString(),
         joinedAt: client.joinedAt,
@@ -82,24 +82,24 @@ function importLegacyJsonIfPresent(db, dataDir) {
       }
     );
 
-    // Import extra historical measurements beyond initial
     const existingLogs = client.weightLog || [];
     for (let i = 1; i < existingLogs.length; i++) {
       const entry = existingLogs[i];
-      db.prepare(
+      await db.run(
         `INSERT INTO measurements (id, client_id, recorded_date, weight_kg, note, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)`
-      ).run(
-        `meas-${randomToken(6)}`,
-        created.id,
-        entry.date || new Date().toISOString().slice(0, 10),
-        Number(entry.weight),
-        entry.note || 'Imported check-in',
-        new Date().toISOString()
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [
+          `meas-${randomToken(6)}`,
+          created.id,
+          entry.date || new Date().toISOString().slice(0, 10),
+          Number(entry.weight),
+          entry.note || 'Imported check-in',
+          new Date().toISOString(),
+        ]
       );
     }
 
-    createPasswordReset(db, created.id, 72);
+    await createPasswordReset(db, created.id, 72);
     imported += 1;
   }
 

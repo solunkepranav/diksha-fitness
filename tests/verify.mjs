@@ -23,6 +23,7 @@ const {
 } = require('../lib/gamification');
 const { markPastSessionsMissed, generateUpcomingSessions } = require('../db/repositories/sessionsRepo.js');
 const { importLegacyJsonIfPresent } = require('../db/import-legacy.js');
+const { toPostgresSql } = require('../db/adapter.js');
 const { isWithinQuietHours, buildReminderCopy, evaluateDueReminders } = require('../lib/reminders/scheduler.js');
 const { buildSessionsIcs } = require('../lib/reminders/ics.js');
 const { localDateTimeToUtcIso, getUserLocalDate } = require('../lib/time.js');
@@ -63,7 +64,7 @@ async function runTests() {
       delete process.env.ADMIN_EMAIL;
       delete process.env.ADMIN_PASSWORD;
       delete process.env.DATA_ENCRYPTION_KEY;
-      assert.throws(() => createApp({ dataDir: prodDir }), /must be set in production/i);
+      await assert.rejects(() => createApp({ dataDir: prodDir }), /must be set in production/i);
     } finally {
       process.env = prevEnv;
       fs.rmSync(prodDir, { recursive: true, force: true });
@@ -82,7 +83,7 @@ async function runTests() {
     process.env.ADMIN_PASSWORD = 'StrongAdminPassword!123';
     process.env.DATA_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
-    const app = createApp({ dataDir: cleanDir });
+    const app = await createApp({ dataDir: cleanDir });
     await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
     const { port } = app.server.address();
     const base = `http://127.0.0.1:${port}`;
@@ -259,7 +260,7 @@ async function runTests() {
       assert.ok(xpReasons.some((x) => x.reason === 'checklist_item' && x.ref_id.startsWith('checklist:chk-water:')));
       assert.ok(xpReasons.some((x) => x.reason === 'checklist_reverse' && x.amount === -10));
 
-      const rebuilt = rebuildGamification(app.db, alice.id);
+      const rebuilt = await rebuildGamification(app.db, alice.id);
       const cachedRow = app.db
         .prepare('SELECT xp_total, level_num, streak_current, streak_best FROM client_profiles WHERE user_id = ?')
         .get(alice.id);
@@ -351,7 +352,7 @@ async function runTests() {
 
       // Nightly missed session job
       const futureCutoff = new Date(Date.now() + 30 * 86400 * 1000);
-      const missedChanges = markPastSessionsMissed(app.db, futureCutoff);
+      const missedChanges = await markPastSessionsMissed(app.db, futureCutoff);
       assert.ok(missedChanges > 0);
 
       // Non-admin Excel request -> 403; Admin Excel request -> 200 + Cache-Control: no-store
@@ -452,11 +453,11 @@ async function runTests() {
       assert.ok(auditRows.includes('ACCOUNT_DELETE'));
 
       // VACUUM INTO backup test
-      const backupFile = app.backupDatabase();
+      const backupFile = await app.backupDatabase();
       assert.ok(fs.existsSync(backupFile) && fs.statSync(backupFile).size > 0);
     } finally {
       app.server.close();
-      app.db.close();
+      await app.db.close();
       fs.rmSync(cleanDir, { recursive: true, force: true });
       process.env.SEED_DEMO = prevSeed;
       process.env.ADMIN_EMAIL = prevAdminEmail;
@@ -490,7 +491,7 @@ async function runTests() {
       })
     );
 
-    const app = createApp({ dataDir: impDir });
+    const app = await createApp({ dataDir: impDir });
     try {
       const demo = app.db.prepare('SELECT id FROM users WHERE email = ?').get('ananya@dikshafit.com');
       assert.equal(demo, undefined, 'Seeded demo account must be skipped by legacy importer');
@@ -505,7 +506,7 @@ async function runTests() {
       assert.ok(fs.existsSync(path.join(impDir, 'db.json.migrated')));
     } finally {
       app.server.close();
-      app.db.close();
+      await app.db.close();
       fs.rmSync(impDir, { recursive: true, force: true });
       process.env.DATA_ENCRYPTION_KEY = prevKey;
       process.env.SEED_DEMO = prevSeed;
@@ -520,7 +521,7 @@ async function runTests() {
     process.env.SEED_DEMO = '1';
     process.env.DATA_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
-    const app = createApp({ dataDir: seedDir });
+    const app = await createApp({ dataDir: seedDir });
     await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
     const { port } = app.server.address();
     try {
@@ -530,7 +531,7 @@ async function runTests() {
       assert.equal(pubRes.transformations[0].weightLog, undefined);
     } finally {
       app.server.close();
-      app.db.close();
+      await app.db.close();
       fs.rmSync(seedDir, { recursive: true, force: true });
       process.env.SEED_DEMO = prevSeed;
       process.env.DATA_ENCRYPTION_KEY = prevKey;
@@ -559,7 +560,7 @@ async function runTests() {
     process.env.ADMIN_PASSWORD = 'StrongAdminPassword!123';
     process.env.DATA_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
-    const app = createApp({ dataDir: remDir, disableScheduler: true });
+    const app = await createApp({ dataDir: remDir, disableScheduler: true });
     await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
     const { port } = app.server.address();
     const base = `http://127.0.0.1:${port}`;
@@ -727,7 +728,7 @@ async function runTests() {
       assert.ok((await logRes.json()).reminders.length >= 3);
     } finally {
       app.server.close();
-      app.db.close();
+      await app.db.close();
       fs.rmSync(remDir, { recursive: true, force: true });
       process.env = prevEnv;
     }
@@ -808,7 +809,7 @@ async function runTests() {
     process.env.ADMIN_PASSWORD = 'StrongAdminPassword!123';
     process.env.DATA_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
-    const app = createApp({ dataDir: gamDir, disableScheduler: true });
+    const app = await createApp({ dataDir: gamDir, disableScheduler: true });
     await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
     const { port } = app.server.address();
     const base = `http://127.0.0.1:${port}`;
@@ -925,7 +926,7 @@ async function runTests() {
       assert.equal(measData.levelUp.levelName, 'Mover');
 
       // Daily XP cap test (cannot exceed 250 XP on same day)
-      const capTry = awardXp(app.db, client.id, {
+      const capTry = await awardXp(app.db, client.id, {
         amount: 200,
         reason: 'bonus_test',
         refId: 'cap-test-1',
@@ -946,7 +947,7 @@ async function runTests() {
       assert.equal((await hideRes.json()).client.gamification.hideWeightNumbers, true);
     } finally {
       app.server.close();
-      app.db.close();
+      await app.db.close();
       fs.rmSync(gamDir, { recursive: true, force: true });
       process.env = prevEnv;
     }
@@ -967,7 +968,7 @@ async function runTests() {
     process.env.ADMIN_PASSWORD = 'StrongAdminPassword!123';
     process.env.DATA_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
-    const app = createApp({ dataDir: bdgDir, disableScheduler: true });
+    const app = await createApp({ dataDir: bdgDir, disableScheduler: true });
     await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
     const { port } = app.server.address();
     const base = `http://127.0.0.1:${port}`;
@@ -1035,7 +1036,7 @@ async function runTests() {
       assert.equal(afterUntick.badges.find((b) => b.id === 'clean-sweep-1')?.earned, true, 'Earned badges must persist after untick');
     } finally {
       app.server.close();
-      app.db.close();
+      await app.db.close();
       fs.rmSync(bdgDir, { recursive: true, force: true });
       process.env = prevEnv;
     }
@@ -1050,7 +1051,7 @@ async function runTests() {
     process.env.ADMIN_PASSWORD = 'StrongAdminPassword!123';
     process.env.DATA_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
-    const app = createApp({ dataDir: lbDir, disableScheduler: true });
+    const app = await createApp({ dataDir: lbDir, disableScheduler: true });
     await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
     const { port } = app.server.address();
     const base = `http://127.0.0.1:${port}`;
@@ -1106,7 +1107,7 @@ async function runTests() {
 
       // Give c2 a completed session so c2 outranks c1; verify tie-break & privacy (no real names or weights!)
       app.db.prepare("UPDATE sessions SET status = 'completed' WHERE id = ?").run(c2.user.sessions[0].id);
-      recalculateLeaderboards(app.db);
+      await recalculateLeaderboards(app.db);
 
       const lbAfter = await (await fetch(`${base}/api/clients/${c1.user.id}/leaderboard?board=week`, {
         headers: { Cookie: cookieHeader(c1.cookies) },
@@ -1124,7 +1125,7 @@ async function runTests() {
       const oldDate = '2026-01-01';
       app.db.prepare('UPDATE users SET created_at = ? WHERE id = ?').run('2026-01-01T00:00:00.000Z', c1.user.id);
       app.db.prepare('UPDATE client_profiles SET last_active_date = ? WHERE user_id = ?').run(oldDate, c1.user.id);
-      recalculateLeaderboards(app.db);
+      await recalculateLeaderboards(app.db);
       const lbPaused = await (await fetch(`${base}/api/clients/${c1.user.id}/leaderboard?board=week`, {
         headers: { Cookie: cookieHeader(c1.cookies) },
       })).json();
@@ -1180,7 +1181,7 @@ async function runTests() {
       assert.equal(cotwOk.status, 200);
     } finally {
       app.server.close();
-      app.db.close();
+      await app.db.close();
       fs.rmSync(lbDir, { recursive: true, force: true });
       process.env = prevEnv;
     }
@@ -1216,7 +1217,7 @@ async function runTests() {
     process.env.ADMIN_PASSWORD = 'StrongAdminPassword!123';
     process.env.DATA_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
-    const app = createApp({ dataDir: p7Dir, disableScheduler: true });
+    const app = await createApp({ dataDir: p7Dir, disableScheduler: true });
     await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
     const { port } = app.server.address();
     const base = `http://127.0.0.1:${port}`;
@@ -1262,7 +1263,7 @@ async function runTests() {
 
       // Session generation idempotency (UNIQUE(client_id, starts_at))
       const countBefore = app.db.prepare('SELECT COUNT(*) AS cnt FROM sessions WHERE client_id = ?').get(u1.user.id).cnt;
-      generateUpcomingSessions(app.db, u1.user.id, u1.user.recurringPlan, 'Asia/Kolkata', 8);
+      await generateUpcomingSessions(app.db, u1.user.id, u1.user.recurringPlan, 'Asia/Kolkata', 8);
       const countAfter = app.db.prepare('SELECT COUNT(*) AS cnt FROM sessions WHERE client_id = ?').get(u1.user.id).cnt;
       assert.equal(countAfter, countBefore);
 
@@ -1281,7 +1282,7 @@ async function runTests() {
       app.db.prepare('UPDATE users SET created_at = ? WHERE id = ?').run('2026-01-01T00:00:00.000Z', u1.user.id);
       app.db.prepare('UPDATE users SET created_at = ? WHERE id = ?').run('2026-02-01T00:00:00.000Z', u2.user.id);
       app.db.prepare('UPDATE client_profiles SET last_active_date = ? WHERE user_id IN (?, ?)').run(todayIst, u1.user.id, u2.user.id);
-      recalculateLeaderboards(app.db);
+      await recalculateLeaderboards(app.db);
 
       const monthBoard = await (await fetch(`${base}/api/clients/${u1.user.id}/leaderboard?board=month`, {
         headers: { Cookie: cookieHeader(u1.cookies) },
@@ -1323,8 +1324,69 @@ async function runTests() {
       }
     } finally {
       app.server.close();
-      app.db.close();
+      await app.db.close();
       fs.rmSync(p7Dir, { recursive: true, force: true });
+      process.env = prevEnv;
+    }
+  }
+
+  // 10. Serverless & Postgres adapter readiness (toPostgresSql, /api/cron/reminders auth, api/index.js handler)
+  {
+    assert.equal(
+      toPostgresSql("SELECT * FROM users WHERE email = ? AND note = 'why?' AND role = ?"),
+      "SELECT * FROM users WHERE email = $1 AND note = 'why?' AND role = $2"
+    );
+
+    const prevEnv = { ...process.env };
+    const slDir = makeTempDir('diksha-sl-');
+    process.env.SEED_DEMO = '0';
+    process.env.ADMIN_EMAIL = 'coach@example.com';
+    process.env.ADMIN_PASSWORD = 'StrongAdminPassword!123';
+    process.env.DATA_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+    process.env.DATA_DIR = slDir;
+    process.env.CRON_SECRET = 'cron-test-secret-xyz';
+
+    const app = await createApp({ dataDir: slDir, disableScheduler: true, cronSecret: 'cron-test-secret-xyz' });
+    await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
+    const { port } = app.server.address();
+    const base = `http://127.0.0.1:${port}`;
+
+    try {
+      const unauthCron = await fetch(`${base}/api/cron/reminders`);
+      assert.equal(unauthCron.status, 401);
+
+      const okCron = await fetch(`${base}/api/cron/reminders`, {
+        headers: { Authorization: 'Bearer cron-test-secret-xyz' },
+      });
+      assert.equal(okCron.status, 200);
+      const cronJson = await okCron.json();
+      assert.equal(cronJson.ok, true);
+      assert.equal(cronJson.dialect, 'sqlite');
+
+      // Direct serverless handler invocation (api/index.js)
+      const { resetAppForTests } = require('../api/_app.js');
+      const vercelHandler = require('../api/index.js');
+      let resStatus = 0;
+      let resBody = '';
+      const mockReq = {
+        url: '/api/health',
+        method: 'GET',
+        headers: { host: 'localhost' },
+      };
+      const mockRes = {
+        writeHead(status) { resStatus = status; },
+        end(chunk) { resBody = String(chunk || ''); },
+      };
+      await vercelHandler(mockReq, mockRes);
+      assert.equal(resStatus, 200);
+      const health = JSON.parse(resBody);
+      assert.equal(health.ok, true);
+      assert.equal(health.dialect, 'sqlite');
+      await resetAppForTests();
+    } finally {
+      app.server.close();
+      await app.db.close();
+      fs.rmSync(slDir, { recursive: true, force: true });
       process.env = prevEnv;
     }
   }

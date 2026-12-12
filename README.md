@@ -1,18 +1,20 @@
 # Diksha Studio — Physical Training & Client Transformation Platform
 
-Monochrome (strictly black, white, and grey) trainer portfolio, client transformation dashboard, and coach admin console built with Node.js (`node:http`), SQLite (`better-sqlite3`), Zod, GSAP + ScrollTrigger (Bang Motion), Chart.js, Web Push, and ExcelJS.
+Monochrome (strictly black, white, and grey) trainer portfolio, client transformation dashboard, and coach admin console built with Node.js (`node:http`), Postgres (`@neondatabase/serverless`) / SQLite (`better-sqlite3`), Zod, GSAP + ScrollTrigger (Bang Motion), Chart.js, Web Push, and ExcelJS.
 
 ---
 
-## Hosting Requirement (Important)
-This application stores encrypted health records, sessions, XP ledgers, and backups in **SQLite** under `DATA_DIR` (with WAL mode and `VACUUM INTO` backups).  
-**Deploy on a host with a persistent disk volume** such as **Render**, **Railway**, or **Fly.io** — **not** Vercel serverless (which has an ephemeral/read-only filesystem).
+## Hosting & Database Modes
+- **Vercel Serverless + Hosted Postgres (Recommended for production)**: Set `DATABASE_URL` (e.g., Neon Postgres via Vercel Marketplace) and `CRON_SECRET`. The app connects through `@neondatabase/serverless` (`db/migrations/001_postgres.sql`) via `api/index.js`, and Vercel Cron calls `GET /api/cron/reminders` daily (`vercel.json`).
+- **Local / Persistent Disk (`SQLite`)**: When `DATABASE_URL` is unset, the app uses `better-sqlite3` under `DATA_DIR` with WAL mode and `VACUUM INTO` backups.
 
 ---
 
 ## Environment Setup
 Copy `.env.example` to `.env` and configure:
-- `DATA_DIR`: Persistent volume path (e.g., `/var/data` in production, `./data` locally).
+- `DATABASE_URL`: **Required on Vercel / serverless** — Postgres connection string (`postgres://...`). Omit locally to use SQLite under `DATA_DIR`.
+- `CRON_SECRET`: **Required in production** — Bearer token protecting `GET /api/cron/reminders`.
+- `DATA_DIR`: Local SQLite directory when `DATABASE_URL` is unset (defaults to `./data`).
 - `DATA_ENCRYPTION_KEY`: **Required in production** — 32-byte key (64 hex chars or 44-char base64) for AES-256-GCM medical record encryption.
 - `ADMIN_EMAIL` / `ADMIN_PASSWORD`: **Required in production** (password min 10 chars). Admin account is bootstrapped on first boot.
 - `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT`: For Web Push reminders (generated automatically in local dev if unset).

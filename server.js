@@ -166,6 +166,26 @@ function sendJson(res, status, data, extraHeaders = {}) {
 }
 
 function readBody(req) {
+  try {
+    if (req.body !== undefined) {
+      if (typeof req.body === 'string') {
+        if (!req.body) return Promise.resolve({});
+        return Promise.resolve(JSON.parse(req.body));
+      }
+      if (Buffer.isBuffer(req.body)) {
+        const str = req.body.toString('utf8');
+        return Promise.resolve(str ? JSON.parse(str) : {});
+      }
+      if (typeof req.body === 'object' && req.body !== null) {
+        return Promise.resolve(req.body);
+      }
+      return Promise.resolve({});
+    }
+  } catch {
+    const err = new Error('Invalid JSON payload');
+    err.status = 400;
+    return Promise.reject(err);
+  }
   return new Promise((resolve, reject) => {
     let raw = '';
     req.on('data', (chunk) => {
@@ -210,10 +230,19 @@ function stripAdminOnlyFields(client) {
   return safe;
 }
 
-function createApp(dbOptions = {}) {
-  const { db, dataDir, dbPath, backupDatabase } = initDb(dbOptions);
+async function createApp(dbOptions = {}) {
+  const { db, dialect, dataDir, dbPath, backupDatabase } = await initDb(dbOptions);
 
-  const server = http.createServer(async (req, res) => {
+  async function runCronMaintenance() {
+    const reminders = await evaluateDueReminders(db, new Date(), { quote: getDailyQuote() });
+    await markPastSessionsMissed(db);
+    const weeklyAwards = await closeWeeklyGoals(db);
+    await recalculateLeaderboards(db);
+    await backupDatabase();
+    return { ok: true, dialect, remindersCount: reminders.length, weeklyAwardsCount: weeklyAwards.length };
+  }
+
+  async function handler(req, res) {
     const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     const pathname = urlObj.pathname;
     const ip = getClientIp(req);
@@ -222,7 +251,7 @@ function createApp(dbOptions = {}) {
       try {
         const cookies = parseCookies(req);
         const rawSessionToken = cookies.diksha_session || '';
-        const session = rawSessionToken ? getAuthSession(db, rawSessionToken) : null;
+        const session = rawSessionToken ? await getAuthSession(db, rawSessionToken) : null;
 
         const isMutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method);
         const csrfExempt = [
@@ -242,7 +271,20 @@ function createApp(dbOptions = {}) {
         }
 
         if (req.method === 'GET' && pathname === '/api/health') {
-          return sendJson(res, 200, { ok: true, today: new Date().toISOString().slice(0, 10) });
+          return sendJson(res, 200, { ok: true, dialect, today: new Date().toISOString().slice(0, 10) });
+        }
+
+        if (req.method === 'GET' && pathname === '/api/cron/reminders') {
+          const expectedSecret = dbOptions.cronSecret !== undefined ? dbOptions.cronSecret : process.env.CRON_SECRET;
+          if (expectedSecret) {
+            if (req.headers.authorization !== `Bearer ${expectedSecret}`) {
+              return sendJson(res, 401, { error: 'Unauthorized' });
+            }
+          } else if (process.env.NODE_ENV === 'production') {
+            return sendJson(res, 401, { error: 'CRON_SECRET not configured' });
+          }
+          const summary = await runCronMaintenance();
+          return sendJson(res, 200, summary);
         }
 
         if (req.method === 'GET' && pathname === '/api/quote') {
@@ -251,28 +293,28 @@ function createApp(dbOptions = {}) {
 
         if (req.method === 'GET' && pathname === '/api/public/showcase') {
           return sendJson(res, 200, {
-            transformations: getPublicShowcase(db),
+            transformations: await getPublicShowcase(db),
             quote: getDailyQuote(),
           });
         }
 
         if (req.method === 'POST' && pathname === '/api/leads') {
           const data = parseWithSchema(leadSchema, await readBody(req));
-          createLead(db, data);
+          await createLead(db, data);
           return sendJson(res, 201, { ok: true });
         }
 
         if (req.method === 'POST' && pathname === '/api/auth/login') {
           const body = parseWithSchema(loginSchema, await readBody(req));
-          const authRes = authenticateCredentials(db, body.email, body.password, ip);
+          const authRes = await authenticateCredentials(db, body.email, body.password, ip);
           if (!authRes.ok) {
             return sendJson(res, authRes.status, { error: authRes.error });
           }
-          const { rawToken, csrfToken } = createAuthSession(db, authRes.user.id);
+          const { rawToken, csrfToken } = await createAuthSession(db, authRes.user.id);
           const userPayload =
             authRes.user.role === 'admin'
               ? { id: authRes.user.id, role: 'admin', name: authRes.user.name, email: authRes.user.email }
-              : stripAdminOnlyFields(getClientFull(db, authRes.user.id));
+              : stripAdminOnlyFields(await getClientFull(db, authRes.user.id));
 
           return sendJson(
             res,
@@ -284,8 +326,8 @@ function createApp(dbOptions = {}) {
 
         if (req.method === 'POST' && pathname === '/api/auth/signup') {
           const body = parseWithSchema(signupSchema, await readBody(req));
-          const client = stripAdminOnlyFields(createClient(db, body));
-          const { rawToken, csrfToken } = createAuthSession(db, client.id);
+          const client = stripAdminOnlyFields(await createClient(db, body));
+          const { rawToken, csrfToken } = await createAuthSession(db, client.id);
           return sendJson(
             res,
             201,
@@ -295,15 +337,15 @@ function createApp(dbOptions = {}) {
         }
 
         if (req.method === 'POST' && pathname === '/api/auth/logout') {
-          if (rawSessionToken) deleteAuthSession(db, rawSessionToken);
+          if (rawSessionToken) await deleteAuthSession(db, rawSessionToken);
           return sendJson(res, 200, { ok: true }, { 'Set-Cookie': buildAuthCookies(req, '', '', true) });
         }
 
         if (req.method === 'POST' && pathname === '/api/auth/request-password-reset') {
           const { email } = await readBody(req);
-          const user = db.prepare('SELECT id FROM users WHERE email = ?').get(String(email || '').trim().toLowerCase());
+          const user = await db.get('SELECT id FROM users WHERE email = ?', [String(email || '').trim().toLowerCase()]);
           if (user) {
-            createPasswordReset(db, user.id, 24);
+            await createPasswordReset(db, user.id, 24);
           }
           // Always return 200 to prevent account enumeration
           return sendJson(res, 200, { ok: true });
@@ -314,14 +356,14 @@ function createApp(dbOptions = {}) {
           if (!token || String(newPassword || '').length < 10) {
             return sendJson(res, 400, { error: 'Valid reset token and password (min 10 chars) required.' });
           }
-          const result = consumePasswordReset(db, token, String(newPassword));
+          const result = await consumePasswordReset(db, token, String(newPassword));
           if (!result.ok) return sendJson(res, 400, { error: result.error });
           return sendJson(res, 200, { ok: true });
         }
 
         if (req.method === 'POST' && pathname === '/api/auth/verify-email') {
           const { token } = await readBody(req);
-          const result = verifyEmailToken(db, String(token || ''));
+          const result = await verifyEmailToken(db, String(token || ''));
           if (!result.ok) return sendJson(res, 400, { error: result.error });
           return sendJson(res, 200, { ok: true });
         }
@@ -335,7 +377,7 @@ function createApp(dbOptions = {}) {
               user: { id: session.userId, role: 'admin', name: session.name, email: session.email },
             });
           }
-          const client = stripAdminOnlyFields(getClientFull(db, session.userId));
+          const client = stripAdminOnlyFields(await getClientFull(db, session.userId));
           if (!client) return sendJson(res, 404, { error: 'Client not found' });
           return sendJson(res, 200, { role: 'client', csrfToken: session.csrfToken, user: client });
         }
@@ -365,12 +407,13 @@ function createApp(dbOptions = {}) {
         if (req.method === 'POST' && pathname === '/api/push/subscribe') {
           if (!session || session.role !== 'client') return sendJson(res, 403, { error: 'Client access required' });
           const sub = parseWithSchema(pushSubscribeSchema, await readBody(req));
-          db.prepare(
+          await db.run(
             `INSERT INTO push_subscriptions (id, client_id, endpoint, p256dh, auth, created_at)
              VALUES (?, ?, ?, ?, ?, ?)
-             ON CONFLICT(endpoint) DO UPDATE SET client_id = excluded.client_id, p256dh = excluded.p256dh, auth = excluded.auth`
-          ).run(`psub-${randomToken(6)}`, session.userId, sub.endpoint, sub.keys.p256dh, sub.keys.auth, new Date().toISOString());
-          db.prepare('UPDATE reminder_preferences SET push_enabled = 1 WHERE client_id = ?').run(session.userId);
+             ON CONFLICT(endpoint) DO UPDATE SET client_id = excluded.client_id, p256dh = excluded.p256dh, auth = excluded.auth`,
+            [`psub-${randomToken(6)}`, session.userId, sub.endpoint, sub.keys.p256dh, sub.keys.auth, new Date().toISOString()]
+          );
+          await db.run('UPDATE reminder_preferences SET push_enabled = 1 WHERE client_id = ?', [session.userId]);
           return sendJson(res, 201, { subscribed: true });
         }
 
@@ -378,9 +421,9 @@ function createApp(dbOptions = {}) {
           if (!session || session.role !== 'client') return sendJson(res, 403, { error: 'Client access required' });
           const { endpoint } = await readBody(req);
           if (endpoint) {
-            db.prepare('DELETE FROM push_subscriptions WHERE client_id = ? AND endpoint = ?').run(session.userId, endpoint);
+            await db.run('DELETE FROM push_subscriptions WHERE client_id = ? AND endpoint = ?', [session.userId, endpoint]);
           } else {
-            db.prepare('DELETE FROM push_subscriptions WHERE client_id = ?').run(session.userId);
+            await db.run('DELETE FROM push_subscriptions WHERE client_id = ?', [session.userId]);
           }
           return sendJson(res, 200, { subscribed: false });
         }
@@ -392,19 +435,19 @@ function createApp(dbOptions = {}) {
           }
 
           if (req.method === 'GET' && pathname === '/api/admin/clients') {
-            const clients = listAllClients(db);
-            const leads = db.prepare('SELECT * FROM leads ORDER BY created_at DESC LIMIT 100').all();
-            writeAuditLog(db, { actorId: session.userId, actorRole: 'admin', action: 'ADMIN_LIST_CLIENTS', ip });
+            const clients = await listAllClients(db);
+            const leads = await db.all('SELECT * FROM leads ORDER BY created_at DESC LIMIT 100');
+            await writeAuditLog(db, { actorId: session.userId, actorRole: 'admin', action: 'ADMIN_LIST_CLIENTS', ip });
             return sendJson(res, 200, { clients, leads });
           }
 
           if (req.method === 'GET' && pathname === '/api/admin/audit') {
-            const logs = db.prepare('SELECT * FROM audit_log ORDER BY created_at DESC LIMIT 200').all();
+            const logs = await db.all('SELECT * FROM audit_log ORDER BY created_at DESC LIMIT 200');
             return sendJson(res, 200, { logs });
           }
 
           if (req.method === 'GET' && pathname === '/api/admin/sessions/verification-queue') {
-            const sessions = getPendingSessionsForAdmin(db);
+            const sessions = await getPendingSessionsForAdmin(db);
             return sendJson(res, 200, { sessions });
           }
 
@@ -412,29 +455,30 @@ function createApp(dbOptions = {}) {
           if (chkXpMatch && req.method === 'PUT') {
             const itemId = decodeURIComponent(chkXpMatch[1]);
             const { xpAmount } = parseWithSchema(checklistXpSchema, await readBody(req));
-            const ok = adminUpdateChecklistItemXp(db, itemId, xpAmount);
+            const ok = await adminUpdateChecklistItemXp(db, itemId, xpAmount);
             if (!ok) return sendJson(res, 404, { error: 'Checklist item not found' });
             return sendJson(res, 200, { ok: true });
           }
 
           if (req.method === 'GET' && pathname === '/api/admin/leaderboard') {
-            recalculateLeaderboards(db);
-            return sendJson(res, 200, { ranked: getAdminLeaderboard(db) });
+            await recalculateLeaderboards(db);
+            return sendJson(res, 200, { ranked: await getAdminLeaderboard(db) });
           }
 
           if (req.method === 'POST' && pathname === '/api/admin/client-of-the-week') {
             const { clientId } = await readBody(req);
-            const target = db
-              .prepare('SELECT user_id, consent_public FROM client_profiles WHERE user_id = ?')
-              .get(String(clientId || ''));
+            const target = await db.get(
+              'SELECT user_id, consent_public FROM client_profiles WHERE user_id = ?',
+              [String(clientId || '')]
+            );
             if (!target) return sendJson(res, 404, { error: 'Client not found' });
             if (!target.consent_public) {
               return sendJson(res, 400, { error: 'Client has not given public showcase consent.' });
             }
             const todayIso = new Date().toISOString().slice(0, 10);
-            db.prepare('UPDATE client_profiles SET featured_week_at = NULL').run();
-            db.prepare('UPDATE client_profiles SET featured_week_at = ? WHERE user_id = ?').run(todayIso, target.user_id);
-            writeAuditLog(db, {
+            await db.run('UPDATE client_profiles SET featured_week_at = NULL');
+            await db.run('UPDATE client_profiles SET featured_week_at = ? WHERE user_id = ?', [todayIso, target.user_id]);
+            await writeAuditLog(db, {
               actorId: session.userId,
               actorRole: 'admin',
               action: 'ADMIN_SET_CLIENT_OF_WEEK',
@@ -447,21 +491,22 @@ function createApp(dbOptions = {}) {
           if (req.method === 'POST' && pathname === '/api/admin/challenges') {
             const c = parseWithSchema(challengeCreateSchema, await readBody(req));
             const id = `chg-${randomToken(6)}`;
-            db.prepare(
+            await db.run(
               `INSERT INTO challenges (id, title, description, metric, target_value, starts_on, ends_on, is_team, badge_id, deleted_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`
-            ).run(id, c.title, c.description, c.metric, c.targetValue, c.startsOn, c.endsOn, c.isTeam ? 1 : 0, c.badgeId);
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+              [id, c.title, c.description, c.metric, c.targetValue, c.startsOn, c.endsOn, c.isTeam ? 1 : 0, c.badgeId]
+            );
             return sendJson(res, 201, { id, challenge: c });
           }
 
           if (req.method === 'POST' && pathname === '/api/admin/checkin-codes/regenerate') {
             const body = await readBody(req);
-            const generated = regenerateCheckinCode(db, {
+            const generated = await regenerateCheckinCode(db, {
               sessionId: body.sessionId || null,
               adminId: session.userId,
               ttlMinutes: Number(body.ttlMinutes || 120),
             });
-            writeAuditLog(db, {
+            await writeAuditLog(db, {
               actorId: session.userId,
               actorRole: 'admin',
               action: 'ADMIN_REGENERATE_CHECKIN_CODE',
@@ -475,7 +520,7 @@ function createApp(dbOptions = {}) {
           if (sessPatchMatch && req.method === 'PATCH') {
             const sessionId = decodeURIComponent(sessPatchMatch[1]);
             const patch = parseWithSchema(adminSessionPatchSchema, await readBody(req));
-            const updated = adminPatchSession(db, sessionId, patch, session.userId, ip);
+            const updated = await adminPatchSession(db, sessionId, patch, session.userId, ip);
             return sendJson(res, 200, { session: updated });
           }
 
@@ -484,7 +529,7 @@ function createApp(dbOptions = {}) {
             const clientId = decodeURIComponent(adminExcelMatch[1] || adminExcelMatch[2]);
             const out = await buildClientWorkbookBuffer(db, clientId);
             if (!out) return sendJson(res, 404, { error: 'Client not found' });
-            writeAuditLog(db, {
+            await writeAuditLog(db, {
               actorId: session.userId,
               actorRole: 'admin',
               action: 'ADMIN_EXPORT_EXCEL',
@@ -505,7 +550,7 @@ function createApp(dbOptions = {}) {
             const idsParam = urlObj.searchParams.get('ids');
             const ids = idsParam ? idsParam.split(',').map((s) => s.trim()).filter(Boolean) : null;
             const out = await buildClientsZipBuffer(db, ids);
-            writeAuditLog(db, {
+            await writeAuditLog(db, {
               actorId: session.userId,
               actorRole: 'admin',
               action: 'ADMIN_EXPORT_ZIP',
@@ -526,7 +571,7 @@ function createApp(dbOptions = {}) {
           if (adminPlanMatch && req.method === 'PUT') {
             const clientId = decodeURIComponent(adminPlanMatch[1]);
             const patch = parseWithSchema(adminUpdateClientSchema, await readBody(req));
-            const updated = updateClientAdmin(db, clientId, patch, session.userId, ip);
+            const updated = await updateClientAdmin(db, clientId, patch, session.userId, ip);
             if (!updated) return sendJson(res, 404, { error: 'Client not found' });
             return sendJson(res, 200, { client: updated });
           }
@@ -534,9 +579,10 @@ function createApp(dbOptions = {}) {
           const adminRemMatch = pathname.match(/^\/api\/admin\/clients\/([^/]+)\/reminders$/);
           if (adminRemMatch && req.method === 'GET') {
             const clientId = decodeURIComponent(adminRemMatch[1]);
-            const logs = db
-              .prepare('SELECT * FROM reminder_log WHERE client_id = ? ORDER BY sent_at DESC LIMIT 50')
-              .all(clientId);
+            const logs = await db.all(
+              'SELECT * FROM reminder_log WHERE client_id = ? ORDER BY sent_at DESC LIMIT 50',
+              [clientId]
+            );
             return sendJson(res, 200, { reminders: logs });
           }
 
@@ -546,7 +592,7 @@ function createApp(dbOptions = {}) {
             const { kind } = await readBody(req);
             const result = await sendReminderToClient(db, clientId, kind || 'session_morning', { quote: getDailyQuote() });
             if (!result) return sendJson(res, 404, { error: 'Client not found' });
-            writeAuditLog(db, {
+            await writeAuditLog(db, {
               actorId: session.userId,
               actorRole: 'admin',
               action: 'ADMIN_SEND_NUDGE',
@@ -560,9 +606,9 @@ function createApp(dbOptions = {}) {
           const adminViewMatch = pathname.match(/^\/api\/admin\/clients\/([^/]+)$/);
           if (adminViewMatch && req.method === 'GET') {
             const clientId = decodeURIComponent(adminViewMatch[1]);
-            const client = getClientFull(db, clientId);
+            const client = await getClientFull(db, clientId);
             if (!client) return sendJson(res, 404, { error: 'Client not found' });
-            writeAuditLog(db, {
+            await writeAuditLog(db, {
               actorId: session.userId,
               actorRole: 'admin',
               action: 'ADMIN_VIEW_CLIENT',
@@ -586,12 +632,12 @@ function createApp(dbOptions = {}) {
             return sendJson(res, 403, { error: 'Forbidden' });
           }
 
-          const existing = getClientFull(db, clientId);
+          const existing = await getClientFull(db, clientId);
           if (!existing) return sendJson(res, 404, { error: 'Client not found' });
 
           if (req.method === 'GET' && subRoute === '') {
             if (session.role === 'admin') {
-              writeAuditLog(db, {
+              await writeAuditLog(db, {
                 actorId: session.userId,
                 actorRole: 'admin',
                 action: 'ADMIN_VIEW_CLIENT',
@@ -607,11 +653,11 @@ function createApp(dbOptions = {}) {
             const body = await readBody(req);
             if (session.role === 'client') {
               const patch = parseWithSchema(clientSelfUpdateSchema, body);
-              const updated = stripAdminOnlyFields(updateClientSelf(db, clientId, patch));
+              const updated = stripAdminOnlyFields(await updateClientSelf(db, clientId, patch));
               return sendJson(res, 200, { client: updated });
             }
             const adminPatch = parseWithSchema(adminUpdateClientSchema, body);
-            const updated = updateClientAdmin(db, clientId, adminPatch, session.userId, ip);
+            const updated = await updateClientAdmin(db, clientId, adminPatch, session.userId, ip);
             return sendJson(res, 200, { client: updated });
           }
 
@@ -622,12 +668,12 @@ function createApp(dbOptions = {}) {
           if (req.method === 'DELETE' && subRoute === '') {
             if (session.role === 'client') {
               const { currentPassword } = parseWithSchema(deleteAccountSchema, await readBody(req));
-              const uRow = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(clientId);
+              const uRow = await db.get('SELECT password_hash FROM users WHERE id = ?', [clientId]);
               if (!uRow || !verifyPassword(currentPassword, uRow.password_hash)) {
                 return sendJson(res, 403, { error: 'Incorrect password.' });
               }
             }
-            deleteClientAccount(db, clientId, session.userId, session.role, ip);
+            await deleteClientAccount(db, clientId, session.userId, session.role, ip);
             return sendJson(
               res,
               200,
@@ -638,22 +684,25 @@ function createApp(dbOptions = {}) {
 
           if (req.method === 'POST' && (subRoute === 'measurements' || subRoute === 'weight')) {
             const data = parseWithSchema(measurementSchema, await readBody(req));
-            const resMeas = addMeasurement(db, clientId, data);
-            const payload = session.role === 'admin' ? getClientFull(db, clientId) : stripAdminOnlyFields(getClientFull(db, clientId));
+            const resMeas = await addMeasurement(db, clientId, data);
+            const full = await getClientFull(db, clientId);
+            const payload = session.role === 'admin' ? full : stripAdminOnlyFields(full);
             return sendJson(res, 200, { client: payload, levelUp: resMeas?.levelUp || null, newlyUnlocked: resMeas?.newlyUnlocked || [] });
           }
 
           if (req.method === 'POST' && subRoute === 'checklist/toggle') {
             const { itemId } = parseWithSchema(checklistToggleSchema, await readBody(req));
-            const resToggle = toggleChecklistItem(db, clientId, itemId);
-            const payload = session.role === 'admin' ? getClientFull(db, clientId) : stripAdminOnlyFields(getClientFull(db, clientId));
+            const resToggle = await toggleChecklistItem(db, clientId, itemId);
+            const full = await getClientFull(db, clientId);
+            const payload = session.role === 'admin' ? full : stripAdminOnlyFields(full);
             return sendJson(res, 200, { client: payload, levelUp: resToggle?.levelUp || null, newlyUnlocked: resToggle?.newlyUnlocked || [] });
           }
 
           if (req.method === 'POST' && subRoute === 'clips/watched') {
             const { percent } = parseWithSchema(clipWatchedSchema, await readBody(req));
-            const resClip = markClipWatched(db, clientId, percent);
-            const payload = session.role === 'admin' ? getClientFull(db, clientId) : stripAdminOnlyFields(getClientFull(db, clientId));
+            const resClip = await markClipWatched(db, clientId, percent);
+            const full = await getClientFull(db, clientId);
+            const payload = session.role === 'admin' ? full : stripAdminOnlyFields(full);
             return sendJson(res, 200, { client: payload, awarded: resClip?.awarded || 0, levelUp: resClip?.levelUp || null, newlyUnlocked: resClip?.newlyUnlocked || [] });
           }
 
@@ -661,8 +710,9 @@ function createApp(dbOptions = {}) {
           if (req.method === 'POST' && sessCompleteMatch) {
             const sessionId = decodeURIComponent(sessCompleteMatch[1]);
             const body = await readBody(req);
-            const resSess = clientCompleteSession(db, clientId, sessionId, body.checkinCode || '');
-            const payload = session.role === 'admin' ? getClientFull(db, clientId) : stripAdminOnlyFields(getClientFull(db, clientId));
+            const resSess = await clientCompleteSession(db, clientId, sessionId, body.checkinCode || '');
+            const full = await getClientFull(db, clientId);
+            const payload = session.role === 'admin' ? full : stripAdminOnlyFields(full);
             return sendJson(res, 200, { client: payload, session: resSess.session, levelUp: resSess.levelUp || null, newlyUnlocked: resSess.newlyUnlocked || [] });
           }
 
@@ -670,11 +720,12 @@ function createApp(dbOptions = {}) {
           if (req.method === 'POST' && sessReschedReqMatch) {
             const sessionId = decodeURIComponent(sessReschedReqMatch[1]);
             const { note } = parseWithSchema(rescheduleRequestSchema, await readBody(req));
-            const info = db
-              .prepare('UPDATE sessions SET reschedule_requested_at = ?, reschedule_note = ? WHERE id = ? AND client_id = ?')
-              .run(new Date().toISOString(), note, sessionId, clientId);
+            const info = await db.run(
+              'UPDATE sessions SET reschedule_requested_at = ?, reschedule_note = ? WHERE id = ? AND client_id = ?',
+              [new Date().toISOString(), note, sessionId, clientId]
+            );
             if (info.changes === 0) return sendJson(res, 404, { error: 'Session not found' });
-            return sendJson(res, 200, { client: getClientFull(db, clientId) });
+            return sendJson(res, 200, { client: await getClientFull(db, clientId) });
           }
 
           if (req.method === 'PUT' && subRoute === 'reminder-preferences') {
@@ -691,31 +742,31 @@ function createApp(dbOptions = {}) {
             if (prefs.quietEnd !== undefined) { fields.push('quiet_end = ?'); vals.push(prefs.quietEnd); }
             if (fields.length > 0) {
               vals.push(clientId);
-              db.prepare(`UPDATE reminder_preferences SET ${fields.join(', ')} WHERE client_id = ?`).run(...vals);
+              await db.run(`UPDATE reminder_preferences SET ${fields.join(', ')} WHERE client_id = ?`, vals);
             }
-            return sendJson(res, 200, { client: getClientFull(db, clientId) });
+            return sendJson(res, 200, { client: await getClientFull(db, clientId) });
           }
 
           if (req.method === 'GET' && subRoute === 'leaderboard') {
             const board = urlObj.searchParams.get('board') || 'week';
             const league = urlObj.searchParams.get('league') || 'all';
-            return sendJson(res, 200, getLeaderboardView(db, { boardType: board, viewerClientId: clientId, leagueFilter: league }));
+            return sendJson(res, 200, await getLeaderboardView(db, { boardType: board, viewerClientId: clientId, leagueFilter: league }));
           }
 
           if (req.method === 'POST' && subRoute === 'leaderboard/leave') {
-            leaveLeaderboard(db, clientId);
-            return sendJson(res, 200, { client: stripAdminOnlyFields(getClientFull(db, clientId)) });
+            await leaveLeaderboard(db, clientId);
+            return sendJson(res, 200, { client: stripAdminOnlyFields(await getClientFull(db, clientId)) });
           }
 
           if (req.method === 'GET' && subRoute === 'challenges') {
-            return sendJson(res, 200, { challenges: listChallengesForClient(db, clientId) });
+            return sendJson(res, 200, { challenges: await listChallengesForClient(db, clientId) });
           }
 
           const chgJoinMatch = subRoute.match(/^challenges\/([^/]+)\/join$/);
           if (req.method === 'POST' && chgJoinMatch) {
             const challengeId = decodeURIComponent(chgJoinMatch[1]);
             const body = await readBody(req);
-            const challenges = joinChallenge(db, clientId, challengeId, body.teamName || null);
+            const challenges = await joinChallenge(db, clientId, challengeId, body.teamName || null);
             return sendJson(res, 200, { challenges });
           }
 
@@ -756,37 +807,39 @@ function createApp(dbOptions = {}) {
       ...securityHeaders(),
     });
     fs.createReadStream(filePath).pipe(res);
-  });
+  }
 
-  // 1-minute reminder worker
-  if (!dbOptions.disableScheduler) {
+  const server = http.createServer(handler);
+
+  // 1-minute reminder worker & nightly maintenance (disabled in tests or Vercel serverless)
+  if (!dbOptions.disableScheduler && !process.env.VERCEL) {
     const reminderTimer = setInterval(() => {
       evaluateDueReminders(db, new Date(), { quote: getDailyQuote() }).catch(() => {});
     }, 60 * 1000);
     reminderTimer.unref();
+
+    const maintenanceTimer = setInterval(() => {
+      runCronMaintenance().catch(() => {
+        // keep background maintenance resilient without leaking details
+      });
+    }, 6 * 60 * 60 * 1000);
+    maintenanceTimer.unref();
   }
 
-  // Nightly maintenance timer (missed sessions + weekly goal close + leaderboard recalculation + VACUUM INTO backup)
-  const maintenanceTimer = setInterval(() => {
-    try {
-      markPastSessionsMissed(db);
-      closeWeeklyGoals(db);
-      recalculateLeaderboards(db);
-      backupDatabase();
-    } catch {
-      // keep background maintenance resilient without leaking details
-    }
-  }, 6 * 60 * 60 * 1000);
-  maintenanceTimer.unref();
-
-  return { server, db, dataDir, dbPath, backupDatabase };
+  return { server, handler, db, dialect, dataDir, dbPath, backupDatabase, runCronMaintenance };
 }
 
 if (require.main === module) {
-  const app = createApp();
-  app.server.listen(PORT, () => {
-    console.log(`Diksha Fitness Platform listening on http://localhost:${PORT}`);
-  });
+  createApp()
+    .then((app) => {
+      app.server.listen(PORT, () => {
+        console.log(`Diksha Fitness Platform (${app.dialect}) listening on http://localhost:${PORT}`);
+      });
+    })
+    .catch((err) => {
+      console.error(err);
+      process.exit(1);
+    });
 }
 
 module.exports = {

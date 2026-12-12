@@ -18,8 +18,7 @@ One website with three faces:
 - Mobile-first. Most clients will open this on a phone (India, WhatsApp-heavy audience).
 
 ## Actual Stack
-Node.js (`node:http`) · SQLite (`better-sqlite3` with WAL, foreign keys, `VACUUM INTO` backups behind `db/` repositories) · Zod validation · Vanilla JS (`public/`) · GSAP + ScrollTrigger · Chart.js (monochrome) · ExcelJS (Phase 6) · Web Push (Phase 1).
-- **Hosting requirement**: Requires a persistent disk volume (`DATA_DIR`) such as Render, Railway, or Fly.io — **not** Vercel serverless (ephemeral/read-only filesystem).
+Node.js (`node:http`) · Dual-dialect async DB adapter (`@neondatabase/serverless` Postgres for Vercel serverless via `DATABASE_URL`, or `better-sqlite3` SQLite locally with WAL, foreign keys, `VACUUM INTO` backups behind `db/` repositories) · Zod validation · Vanilla JS (`public/`) · GSAP + ScrollTrigger · Chart.js (monochrome) · ExcelJS (Phase 6) · Web Push (Phase 1) · Vercel (`api/index.js`, `api/cron/reminders.js`, `vercel.json`).
 
 ## Skill: Bang Motion
 Installed at `.agent/skills/bang-motion/` (see `SETUP.md`). Use it **only** for the public portfolio motion layer (hero opener, scroll interludes, quote reveals). Do not use it inside app screens.

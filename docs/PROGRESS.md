@@ -46,3 +46,9 @@
   - [x] No default credentials without `SEED_DEMO=1`; `HttpOnly` cookies + CSRF; rate limiting; server-owned fields locked.
   - [x] Strictly black, white, and neutral grey across all CSS, HTML, JS, SVG, Chart.js, and Excel exports.
   - [x] `npm test` green (`ALL_PHASES_0_TO_7_TESTS_PASSED`).
+
+## 2026-12-12 — Postgres + Vercel Serverless Migration
+- Added dual-dialect async database adapter (`db/adapter.js`) and `001_postgres.sql` DDL schema so the platform runs on `@neondatabase/serverless` Postgres when `DATABASE_URL` is configured, while keeping local `better-sqlite3` support intact for development and tests.
+- Converted `db/connection.js`, `db/migrate.js`, `db/index.js`, `db/seedDemo.js`, `db/import-legacy.js`, all `db/repositories/*.js`, `lib/gamification/*.js`, `lib/reminders/scheduler.js`, `lib/excel/exporter.js`, and `server.js` to async repository/DB calls using standard SQL (`ON CONFLICT ... DO NOTHING`, `LOWER(...)`).
+- Added Vercel serverless entry points (`api/_app.js`, `api/index.js`, `api/cron/reminders.js`) and `vercel.json` (static asset headers + CSP, API/SPA rewrites, and daily cron `0 1 * * *` protected by `CRON_SECRET`).
+- Extended `tests/verify.mjs` to test `toPostgresSql`, `CRON_SECRET` enforcement on `/api/cron/reminders`, and direct `api/index.js` serverless invocation (`npm test` passing).
