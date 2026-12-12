@@ -1,6 +1,10 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "functions": {
+    "server.js": {
+      "includeFiles": "{db/migrations/**,data/**,public/**}",
+      "maxDuration": 30
+    },
     "api/**/*.js": {
       "includeFiles": "{db/migrations/**,data/**}",
       "maxDuration": 30
@@ -26,10 +30,5 @@
         }
       ]
     }
-  ],
-  "rewrites": [
-    { "source": "/api/cron/reminders", "destination": "/api/cron/reminders" },
-    { "source": "/api/(.*)", "destination": "/api/index" },
-    { "source": "/((?!api/|icons/|.*\\.[a-zA-Z0-9]+$).*)", "destination": "/index.html" }
   ]
 }

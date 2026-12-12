@@ -801,12 +801,22 @@ async function createApp(dbOptions = {}) {
     }
 
     const ext = path.extname(filePath).toLowerCase();
-    res.writeHead(200, {
-      'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
-      'Cache-Control': 'no-store',
-      ...securityHeaders(),
+    return new Promise((resolve) => {
+      fs.readFile(filePath, (readErr, buf) => {
+        if (readErr) {
+          res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', ...securityHeaders() });
+          res.end('Not found');
+          return resolve();
+        }
+        res.writeHead(200, {
+          'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+          'Cache-Control': 'no-store',
+          ...securityHeaders(),
+        });
+        res.end(buf);
+        resolve();
+      });
     });
-    fs.createReadStream(filePath).pipe(res);
   }
 
   const server = http.createServer(handler);
@@ -842,6 +852,38 @@ if (require.main === module) {
     });
 }
 
-module.exports = {
-  createApp,
-};
+let serverlessAppPromise = null;
+
+async function vercelHandler(req, res) {
+  try {
+    if (!serverlessAppPromise) {
+      serverlessAppPromise = createApp({ disableScheduler: true }).catch((err) => {
+        serverlessAppPromise = null;
+        throw err;
+      });
+    }
+    const app = await serverlessAppPromise;
+    return await app.handler(req, res);
+  } catch (err) {
+    console.error('Serverless request failed:', err);
+    if (!res.headersSent) {
+      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+    }
+    res.end(JSON.stringify({ error: err.message || 'Internal server error' }));
+  }
+}
+
+async function resetServerlessAppForTests() {
+  if (!serverlessAppPromise) return;
+  try {
+    const app = await serverlessAppPromise;
+    await app.db.close();
+  } finally {
+    serverlessAppPromise = null;
+  }
+}
+
+vercelHandler.createApp = createApp;
+vercelHandler.resetServerlessAppForTests = resetServerlessAppForTests;
+
+module.exports = vercelHandler;

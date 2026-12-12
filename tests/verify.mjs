@@ -1363,6 +1363,22 @@ async function runTests() {
       assert.equal(cronJson.ok, true);
       assert.equal(cronJson.dialect, 'sqlite');
 
+      // Direct root handler invocation (server.js default export for Vercel Node preset)
+      const rootServerHandler = require('../server.js');
+      assert.equal(typeof rootServerHandler, 'function');
+      let rootStatus = 0;
+      let rootBody = '';
+      await rootServerHandler(
+        { url: '/api/health', method: 'GET', headers: { host: 'localhost' } },
+        {
+          writeHead(status) { rootStatus = status; },
+          end(chunk) { rootBody = String(chunk || ''); },
+        }
+      );
+      assert.equal(rootStatus, 200);
+      assert.equal(JSON.parse(rootBody).ok, true);
+      await rootServerHandler.resetServerlessAppForTests();
+
       // Direct serverless handler invocation (api/index.js)
       const { resetAppForTests } = require('../api/_app.js');
       const vercelHandler = require('../api/index.js');
