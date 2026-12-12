@@ -7,7 +7,14 @@ function resolveDataDir(customDir) {
 }
 
 function openDatabase(options = {}) {
-  const databaseUrl = options.databaseUrl || process.env.DATABASE_URL || '';
+  const databaseUrl =
+    options.databaseUrl ||
+    process.env.DATABASE_URL ||
+    process.env.POSTGRES_URL ||
+    process.env.STORAGE_DATABASE_URL ||
+    process.env.STORAGE_POSTGRES_URL ||
+    process.env.POSTGRES_PRISMA_URL ||
+    '';
   if (databaseUrl) {
     let pool;
     if (databaseUrl.includes('.neon.tech')) {
