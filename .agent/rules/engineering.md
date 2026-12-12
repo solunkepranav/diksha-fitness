@@ -1,0 +1,11 @@
+# Engineering rules
+- TypeScript strict. Server Components by default; client components only for interactivity.
+- Folder layout: `app/(public)`, `app/(client)`, `app/(admin)`, `components/`, `lib/` (supabase, xp, reminders, excel), `supabase/migrations/`.
+- All DB access via Supabase with **RLS on every table**. Never use the service-role key in client code.
+- Admin = `profiles.role = 'admin'`, enforced in RLS policies AND middleware. Seed Diksha's account manually; sign-up always creates `role='client'`.
+- Validate every form with Zod, client and server.
+- Time handling: store UTC, display in the client's timezone (default `Asia/Kolkata`).
+- Secrets only in `.env.local` / Vercel env vars. Provide `.env.example`.
+- Write a short test for: XP/streak calculation, reminder scheduling, Excel export (sheet names + row counts).
+- Performance: Lighthouse mobile ≥ 85. Lazy-load video, use `poster` images, limit concurrent GSAP triggers.
+- Commit in small steps with clear messages. After each phase, run lint + typecheck + tests and summarise in `docs/PROGRESS.md`.

@@ -1,0 +1,13 @@
+{
+  "name": "diksha-fitness-studio",
+  "version": "1.0.0",
+  "description": "Monochrome fitness trainer portfolio, client transformation dashboard, medical intake, and per-client Excel export platform for Diksha.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node tests/verify.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
