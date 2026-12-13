@@ -494,12 +494,25 @@ button {
   padding-top: 2.5rem;
 }
 .auth-header {
-  margin-bottom: 2rem;
+  margin-bottom: 1.5rem;
+}
+.auth-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+.auth-back-btn {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  font-size: 0.95rem;
+  font-weight: 600;
 }
 .auth-tabs, .inspector-tabs {
   display: flex;
   gap: 0.6rem;
-  margin-top: 1.5rem;
   flex-wrap: wrap;
 }
 .tab-btn {

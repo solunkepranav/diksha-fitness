@@ -109,7 +109,32 @@ async function runDeviceFlow(browser, baseUrl, deviceName, email) {
   await auditPageVisualsAndA11y(page, `${deviceName} Landing`);
   await page.screenshot({ path: path.join(SCREENSHOT_DIR, `${slug}-01-landing.png`), fullPage: false });
 
-  // Open Join flow -> Step 1 Quick Sign-Up
+  // WhatsApp unset -> public WhatsApp buttons stay hidden
+  assert.equal(await page.locator('#whatsapp-cta-btn').isVisible(), false, `[${deviceName}] WhatsApp CTA should be hidden when TRAINER_WHATSAPP is unset`);
+  assert.equal(await page.locator('#mobile-sticky-wa').isVisible(), false, `[${deviceName}] Mobile sticky WhatsApp should be hidden when unset`);
+
+  // History check 1: landing (scrolled) -> Join (/join) -> Back = landing (scroll restored)
+  await page.evaluate(() => window.scrollTo(0, 320));
+  await page.waitForTimeout(80);
+  await page.click('#hero-join-btn');
+  await page.waitForSelector('#signup-form:not(.hidden)');
+  assert.equal(new URL(page.url()).pathname, '/join');
+  await page.goBack();
+  await page.waitForSelector('#view-portfolio:not(.hidden)');
+  assert.equal(new URL(page.url()).pathname, '/');
+  const restoredY = await page.evaluate(() => window.scrollY);
+  assert.ok(restoredY >= 200, `[${deviceName}] Expected landing scrollY restored after Back, got ${restoredY}`);
+
+  // History check 2: landing -> Sign in (/login) -> Back = landing
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.click('#hero-signin-link');
+  await page.waitForSelector('#login-form:not(.hidden)');
+  assert.equal(new URL(page.url()).pathname, '/login');
+  await page.goBack();
+  await page.waitForSelector('#view-portfolio:not(.hidden)');
+  assert.equal(new URL(page.url()).pathname, '/');
+
+  // Open Join flow -> Step 1 Quick Sign-Up (uses replaceState to /app so Back does NOT return to /join)
   await page.click('#hero-join-btn');
   await page.waitForSelector('#signup-form:not(.hidden)');
   await auditPageVisualsAndA11y(page, `${deviceName} Sign-Up Step 1`);
@@ -118,16 +143,31 @@ async function runDeviceFlow(browser, baseUrl, deviceName, email) {
   await page.fill('#su-password', 'StrongPass#2026!');
   await page.click('#signup-form button[type="submit"]');
 
-  // Lands in dashboard with Finish health check banner
+  // Lands on /app with Finish health check banner
   await page.waitForSelector('#cd-finish-healthcheck-card:not(.hidden)');
+  assert.equal(new URL(page.url()).pathname, '/app');
+  // Verify Back from /app goes back to landing (/), NOT /join or /signup, then forward returns to /app
+  await page.goBack();
+  await page.waitForSelector('#view-portfolio:not(.hidden)');
+  assert.equal(new URL(page.url()).pathname, '/');
+  await page.goForward();
+  await page.waitForSelector('#view-client:not(.hidden)');
+  assert.equal(new URL(page.url()).pathname, '/app');
+
   await auditPageVisualsAndA11y(page, `${deviceName} Dashboard Pre-HC`);
   await page.screenshot({ path: path.join(SCREENSHOT_DIR, `${slug}-02-signup-banner.png`) });
 
-  // Progressive Onboarding Wizard Steps 2 -> 5
+  // Progressive Onboarding Wizard Steps 2 -> 5 + Back closes/steps back cleanly
   await page.click('#btn-open-onboarding');
   await page.waitForSelector('#onboarding-wizard-modal:not(.hidden)');
   await page.fill('#ob-start-weight', '74');
   await page.fill('#ob-target-weight', '65');
+  await page.click('#ob-next-2');
+  await page.waitForSelector('#ob-step-3:not(.hidden)');
+  // Hardware Back from Step 3 returns to Step 2 without leaving /app
+  await page.goBack();
+  await page.waitForSelector('#ob-step-2:not(.hidden)');
+  assert.equal(new URL(page.url()).pathname, '/app');
   await page.click('#ob-next-2');
 
   await page.waitForSelector('#ob-step-3:not(.hidden)');
@@ -180,9 +220,14 @@ async function runDeviceFlow(browser, baseUrl, deviceName, email) {
   await auditPageVisualsAndA11y(page, `${deviceName} Today`);
   await page.screenshot({ path: path.join(SCREENSHOT_DIR, `${slug}-04-today.png`) });
 
-  // Progress tab: SVG chart + log measurement
+  // Progress tab -> URL /app/progress -> refresh stays on Progress!
   await page.click('#client-mobile-tabs [data-client-tab="progress"]');
   await page.waitForSelector('#client-pane-progress:not(.hidden) #cd-weight-chart svg');
+  assert.equal(new URL(page.url()).pathname, '/app/progress');
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForSelector('#client-pane-progress:not(.hidden) #cd-weight-chart svg');
+  assert.equal(new URL(page.url()).pathname, '/app/progress');
+
   await page.fill('#new-weight-input', '73.2');
   await page.click('#weight-log-form button[type="submit"]');
   await page.waitForTimeout(350);
@@ -195,31 +240,51 @@ async function runDeviceFlow(browser, baseUrl, deviceName, email) {
   await auditPageVisualsAndA11y(page, `${deviceName} Progress`);
   await page.screenshot({ path: path.join(SCREENSHOT_DIR, `${slug}-05-progress.png`) });
 
-  // Trophies tab: open badge modal + verify Escape focus trap closes
+  // Trophies tab (/app/trophies): open badge modal + hardware Back closes it without leaving /app/trophies!
   await page.click('#client-mobile-tabs [data-client-tab="trophies"]');
   await page.waitForSelector('#cd-badges-grid .trophy-card');
+  assert.equal(new URL(page.url()).pathname, '/app/trophies');
   await page.click('#cd-badges-grid .trophy-card:first-child');
   await page.waitForSelector('#badge-detail-modal:not(.hidden)');
-  await page.keyboard.press('Escape');
+  await page.goBack();
   await page.waitForSelector('#badge-detail-modal.hidden', { state: 'hidden' });
+  assert.equal(new URL(page.url()).pathname, '/app/trophies');
   await auditPageVisualsAndA11y(page, `${deviceName} Trophies`);
   await page.screenshot({ path: path.join(SCREENSHOT_DIR, `${slug}-06-trophies.png`) });
 
-  // Ranks tab
+  // Ranks tab (/app/ranks)
   await page.click('#client-mobile-tabs [data-client-tab="leaderboard"]');
   await page.waitForSelector('#client-pane-leaderboard:not(.hidden)');
+  assert.equal(new URL(page.url()).pathname, '/app/ranks');
   await auditPageVisualsAndA11y(page, `${deviceName} Ranks`);
   await page.screenshot({ path: path.join(SCREENSHOT_DIR, `${slug}-07-ranks.png`) });
 
-  // Me tab + Reminder sheet
+  // Me tab (/app/me) + Reminder sheet + Escape focus trap + login->app Back test
   await page.click('#client-mobile-tabs [data-client-tab="profile"]');
   await page.waitForSelector('#me-open-reminders-btn');
+  assert.equal(new URL(page.url()).pathname, '/app/me');
+  assert.equal(await page.locator('#cd-wa-link').isVisible(), false, `[${deviceName}] Message Diksha link should be hidden when unset`);
   await page.click('#me-open-reminders-btn');
   await page.waitForSelector('#reminder-sheet-modal:not(.hidden)');
   await auditPageVisualsAndA11y(page, `${deviceName} Settings Sheet`);
   await page.screenshot({ path: path.join(SCREENSHOT_DIR, `${slug}-08-settings.png`) });
   await page.keyboard.press('Escape');
   await page.waitForSelector('#reminder-sheet-modal.hidden', { state: 'hidden' });
+
+  // Log out -> / (replaced), then Sign in -> /app, then Back must NOT return to /login!
+  await page.click('#topbar-logout-btn');
+  await page.waitForSelector('#view-portfolio:not(.hidden)');
+  assert.equal(new URL(page.url()).pathname, '/');
+  await page.click('#topbar-signin-btn');
+  await page.waitForSelector('#login-form:not(.hidden)');
+  assert.equal(new URL(page.url()).pathname, '/login');
+  await page.fill('#login-email', email);
+  await page.fill('#login-password', 'StrongPass#2026!');
+  await page.click('#login-form button[type="submit"]');
+  await page.waitForSelector('#view-client:not(.hidden)');
+  assert.equal(new URL(page.url()).pathname, '/app');
+  await page.goBack();
+  assert.notEqual(new URL(page.url()).pathname, '/login', `[${deviceName}] Back after login must not return to /login`);
 
   await context.close();
 }
@@ -271,6 +336,34 @@ async function run() {
       assert.ok(ov <= 0, `Horizontal overflow at ${width}px: ${ov}px`);
     }
     await ctx.close();
+
+    // TRAINER_WHATSAPP set -> #whatsapp-cta-btn, #mobile-sticky-wa, #cd-wa-link visible with https://wa.me/917715883990?text=...
+    process.env.TRAINER_WHATSAPP = '+91 7715883990';
+    const { defaultBrowserType: _waDt, ...pixelWaDesc } = devices['Pixel 5'];
+    const waCtx = await browser.newContext({ ...pixelWaDesc, ignoreHTTPSErrors: true });
+    const waPage = await waCtx.newPage();
+    await waPage.goto(baseUrl, { waitUntil: 'networkidle' });
+    assert.equal(await waPage.locator('#whatsapp-cta-btn').isVisible(), true);
+    assert.equal(await waPage.locator('#mobile-sticky-wa').isVisible(), true);
+    const ctaHref = await waPage.locator('#whatsapp-cta-btn').getAttribute('href');
+    const ctaTarget = await waPage.locator('#whatsapp-cta-btn').getAttribute('target');
+    assert.ok(ctaHref?.startsWith('https://wa.me/917715883990?text='), `Unexpected WA href: ${ctaHref}`);
+    assert.equal(ctaTarget, '_blank');
+
+    // Deep-link /app/me via /login -> verify #cd-wa-link is visible with https://wa.me/917715883990?text=...
+    await waPage.goto(`${baseUrl}/login`, { waitUntil: 'networkidle' });
+    await waPage.fill('#login-email', 'riya.pixel@example.com');
+    await waPage.fill('#login-password', 'StrongPass#2026!');
+    await waPage.click('#login-form button[type="submit"]');
+    await waPage.waitForSelector('#view-client:not(.hidden)');
+    await waPage.click('#client-mobile-tabs [data-client-tab="profile"]');
+    await waPage.waitForSelector('#cd-wa-link');
+    assert.equal(await waPage.locator('#cd-wa-link').isVisible(), true);
+    const inAppWaHref = await waPage.locator('#cd-wa-link').getAttribute('href');
+    const inAppWaTarget = await waPage.locator('#cd-wa-link').getAttribute('target');
+    assert.ok(inAppWaHref?.startsWith('https://wa.me/917715883990?text='), `Unexpected in-app WA href: ${inAppWaHref}`);
+    assert.equal(inAppWaTarget, '_blank');
+    await waCtx.close();
 
     const files = fs.readdirSync(SCREENSHOT_DIR).filter((f) => f.endsWith('.png'));
     console.log(JSON.stringify({ ok: true, devices: ['Pixel 5', 'iPhone 12'], widths: [320, 360, 390, 412], screenshotsCount: files.length, screenshotDir: SCREENSHOT_DIR }, null, 2));

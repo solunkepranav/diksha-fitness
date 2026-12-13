@@ -1,17 +1,30 @@
-import { $, api, getCookie, showToast, state } from './core.js';
+import { $, api, getCookie, showToast, state, syncHistory } from './core.js?v=6';
 
 let authWired = false;
 
-export function setAuthTab(tabName) {
-  $('#tab-login-btn')?.classList.toggle('active', tabName === 'login');
-  $('#tab-signup-btn')?.classList.toggle('active', tabName === 'signup');
-  $('#panel-login')?.classList.toggle('hidden', tabName !== 'login');
-  $('#panel-signup')?.classList.toggle('hidden', tabName !== 'signup');
+export function setAuthTab(tabName, { push = false, replace = false } = {}) {
+  const normalized = tabName === 'signup' ? 'signup' : 'login';
+  state.activeAuthTab = normalized;
+  $('#tab-login-btn')?.classList.toggle('active', normalized === 'login');
+  $('#tab-signup-btn')?.classList.toggle('active', normalized === 'signup');
+  $('#panel-login')?.classList.toggle('hidden', normalized !== 'login');
+  $('#panel-signup')?.classList.toggle('hidden', normalized !== 'signup');
+  if (state.activeView === 'auth' && (push || replace)) {
+    syncHistory({ view: 'auth', authTab: normalized }, { push, replace });
+  }
 }
 
-export function initAuth({ onAuthenticated }) {
+export function initAuth({ onAuthenticated, onBackHome }) {
   if (authWired) return;
   authWired = true;
+
+  $('#auth-back-btn')?.addEventListener('click', () => {
+    if (state.sawPortfolio && window.history.length > 1) {
+      window.history.back();
+    } else {
+      onBackHome?.();
+    }
+  });
 
   $('#login-pw-toggle')?.addEventListener('click', () => {
     const inp = $('#login-password');

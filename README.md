@@ -19,7 +19,7 @@ Copy `.env.example` to `.env` and configure:
 - `ADMIN_EMAIL` / `ADMIN_PASSWORD`: **Required in production** (password min 10 chars). Admin account is bootstrapped on first boot.
 - `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT`: For Web Push reminders (generated automatically in local dev if unset).
 - `RESEND_API_KEY` / `EMAIL_FROM`: For email fallback reminders.
-- `TRAINER_WHATSAPP`: Optional trainer WhatsApp number (`91...`) for the client profile deep link.
+- `TRAINER_WHATSAPP`: Optional trainer WhatsApp number using digits only with country code and no `+` sign (e.g., `919876543210`). When unset, WhatsApp buttons and the in-app `"Message Diksha"` link stay hidden; when set, links open `https://wa.me/<digits>?text=...` in a new tab.
 - `SEED_DEMO=1`: Local development only — seeds sample demo stories tagged `SAMPLE STORY`. Leave unset (`0`) in production.
 
 Run locally:

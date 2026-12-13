@@ -1,12 +1,27 @@
-import { $, api, escapeHtml, showToast } from './core.js';
+import {
+  $,
+  api,
+  closeModalDomOnly,
+  closeModalWithHistory,
+  escapeHtml,
+  openModalWithHistory,
+  registerModalCloser,
+  showToast,
+} from './core.js?v=6';
 
 let landingWired = false;
 
-export function setMobileMenuOpen(open) {
+export function setMobileMenuOpen(open, { withHistory = true } = {}) {
   const sheet = $('#mobile-nav-sheet');
   const btn = $('#mobile-menu-btn');
   if (!sheet) return;
-  sheet.classList.toggle('hidden', !open);
+  if (open) {
+    if (withHistory) openModalWithHistory('mobile-nav-sheet');
+    else sheet.classList.remove('hidden');
+  } else {
+    if (withHistory) closeModalWithHistory('mobile-nav-sheet');
+    else closeModalDomOnly('mobile-nav-sheet');
+  }
   if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
 }
 
@@ -25,15 +40,17 @@ export async function loadPublicShowcase() {
     }
 
     const waDigits = String(data.trainerWhatsapp || '').replace(/[^\d]/g, '');
-    const waHref = waDigits
-      ? `https://wa.me/${waDigits}?text=${encodeURIComponent('Hi Diksha, I would like to start coaching.')}`
-      : '#consult';
     [$('#whatsapp-cta-btn'), $('#mobile-sticky-wa')].forEach((el) => {
       if (!el) return;
-      el.href = waHref;
       if (waDigits) {
+        el.href = `https://wa.me/${waDigits}?text=${encodeURIComponent('Hi Diksha, I would like to start coaching.')}`;
         el.target = '_blank';
         el.rel = 'noopener noreferrer';
+        el.classList.remove('hidden');
+      } else {
+        el.classList.add('hidden');
+        el.removeAttribute('href');
+        el.removeAttribute('target');
       }
     });
 
@@ -79,7 +96,7 @@ export async function loadPublicShowcase() {
       grid.appendChild(card);
     }
   } catch {
-    // keep static fallback
+    // keep hidden WhatsApp fallback if showcase unreachable
   }
 }
 
@@ -87,13 +104,15 @@ export function initLanding({ onLogout }) {
   if (landingWired) return;
   landingWired = true;
 
-  $('#mobile-menu-btn')?.addEventListener('click', () => setMobileMenuOpen(true));
-  $('#mobile-menu-close')?.addEventListener('click', () => setMobileMenuOpen(false));
+  registerModalCloser('mobile-nav-sheet', () => setMobileMenuOpen(false, { withHistory: true }));
+
+  $('#mobile-menu-btn')?.addEventListener('click', () => setMobileMenuOpen(true, { withHistory: true }));
+  $('#mobile-menu-close')?.addEventListener('click', () => setMobileMenuOpen(false, { withHistory: true }));
   $('#mobile-nav-sheet')?.addEventListener('click', (e) => {
-    if (e.target === $('#mobile-nav-sheet')) setMobileMenuOpen(false);
+    if (e.target === $('#mobile-nav-sheet')) setMobileMenuOpen(false, { withHistory: true });
   });
   $('#sheet-logout-btn')?.addEventListener('click', () => {
-    setMobileMenuOpen(false);
+    setMobileMenuOpen(false, { withHistory: false });
     onLogout?.();
   });
 

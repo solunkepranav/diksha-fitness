@@ -1,10 +1,28 @@
 export const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-export const ASSET_VERSION = '5';
+export const ASSET_VERSION = '6';
+
+export const CLIENT_TAB_PATHS = {
+  today: '/app',
+  progress: '/app/progress',
+  trophies: '/app/trophies',
+  leaderboard: '/app/ranks',
+  profile: '/app/me',
+};
+
+export const PATH_TO_CLIENT_TAB = {
+  '/app': 'today',
+  '/app/today': 'today',
+  '/app/progress': 'progress',
+  '/app/trophies': 'trophies',
+  '/app/ranks': 'leaderboard',
+  '/app/me': 'profile',
+};
 
 export const state = {
   csrfToken: '',
   role: null,
   user: null,
+  dailyQuote: '',
   adminClients: [],
   selectedAdminClientId: null,
   weightChartClient: null,
@@ -23,6 +41,12 @@ export const state = {
   inlineTrophyFilter: 'recent',
   ranksSegment: 'board',
   renderedSigs: {},
+  activeView: 'portfolio',
+  activeClientTab: 'today',
+  activeAuthTab: 'login',
+  landingScrollY: 0,
+  postAuthRedirect: null,
+  modalClosers: new Map(),
 };
 
 export function $(sel, root = document) {
@@ -50,6 +74,98 @@ export function getCookie(name) {
     }
   }
   return '';
+}
+
+export function parseRouteLocation(loc = window.location) {
+  const path = String(loc.pathname || '/').replace(/\/+$/, '') || '/';
+  const params = new URLSearchParams(loc.search || '');
+  const qView = params.get('view');
+  const qTab = params.get('tab');
+
+  if (path === '/login') return { view: 'auth', authTab: 'login', tab: 'today' };
+  if (path === '/join' || path === '/signup') return { view: 'auth', authTab: 'signup', tab: 'today' };
+  if (path === '/admin') return { view: 'admin', authTab: 'login', tab: 'today' };
+  if (path === '/app' || path.startsWith('/app/')) {
+    const mapped = PATH_TO_CLIENT_TAB[path] || 'today';
+    return { view: 'client', tab: mapped, authTab: 'login' };
+  }
+
+  if (qView === 'admin') return { view: 'admin', authTab: 'login', tab: 'today' };
+  if (qView === 'auth') return { view: 'auth', authTab: params.get('auth') === 'signup' ? 'signup' : 'login', tab: 'today' };
+  if (qView === 'client') {
+    const valid = ['today', 'progress', 'trophies', 'leaderboard', 'profile'];
+    return { view: 'client', tab: valid.includes(qTab) ? qTab : 'today', authTab: 'login' };
+  }
+  return { view: 'portfolio', tab: 'today', authTab: 'login' };
+}
+
+export function urlForRoute({ view, tab, authTab } = {}) {
+  if (view === 'auth') return authTab === 'signup' ? '/join' : '/login';
+  if (view === 'client') return CLIENT_TAB_PATHS[tab] || '/app';
+  if (view === 'admin') return '/admin';
+  return '/';
+}
+
+export function currentHistoryBase() {
+  return {
+    view: state.activeView || 'portfolio',
+    tab: state.activeClientTab || 'today',
+    authTab: state.activeAuthTab || 'login',
+  };
+}
+
+export function syncHistory({ view, tab, authTab, modal = null, step = null }, { push = true, replace = false } = {}) {
+  if (!push && !replace) return;
+  const base = {
+    view: view || state.activeView || 'portfolio',
+    tab: tab || state.activeClientTab || 'today',
+    authTab: authTab || state.activeAuthTab || 'login',
+    modal,
+    step,
+  };
+  const targetUrl = modal ? (window.location.pathname + window.location.search) : urlForRoute(base);
+  const cur = window.history.state || {};
+  if (replace) {
+    window.history.replaceState(base, '', targetUrl);
+    return;
+  }
+  if (
+    !modal &&
+    cur.view === base.view &&
+    cur.tab === base.tab &&
+    cur.authTab === base.authTab &&
+    !cur.modal &&
+    window.location.pathname === targetUrl
+  ) {
+    return;
+  }
+  window.history.pushState(base, '', targetUrl);
+}
+
+export function registerModalCloser(modalId, closeFn) {
+  state.modalClosers.set(modalId, closeFn);
+}
+
+export function openModalWithHistory(modalId, extra = {}) {
+  const el = document.getElementById(modalId);
+  if (el) el.classList.remove('hidden');
+  const base = currentHistoryBase();
+  const nextState = { ...base, modal: modalId, ...extra };
+  const cur = window.history.state || {};
+  if (cur.modal === modalId && cur.step === extra.step) return;
+  window.history.pushState(nextState, '', window.location.pathname + window.location.search);
+}
+
+export function closeModalDomOnly(modalId) {
+  const el = document.getElementById(modalId);
+  if (el) el.classList.add('hidden');
+}
+
+export function closeModalWithHistory(modalId) {
+  closeModalDomOnly(modalId);
+  if (window.history.state?.modal === modalId) {
+    window.history.back();
+  }
 }
 
 export async function api(url, options = {}) {
@@ -204,7 +320,9 @@ export function initDialogFocusTrap() {
     if (!topDialog) return;
 
     if (e.key === 'Escape') {
-      topDialog.classList.add('hidden');
+      const customClose = state.modalClosers.get(topDialog.id);
+      if (customClose) customClose();
+      else closeModalWithHistory(topDialog.id);
       return;
     }
     if (e.key === 'Tab') {

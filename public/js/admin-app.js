@@ -1,5 +1,5 @@
-import { $, $$, WEEKDAYS, api, escapeHtml, showToast, state } from './core.js';
-import { renderWeightChart } from './weight-chart.js';
+import { $, $$, WEEKDAYS, api, escapeHtml, showToast, state } from './core.js?v=6';
+import { renderWeightChart } from './weight-chart.js?v=6';
 
 let adminWired = false;
 

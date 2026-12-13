@@ -2,15 +2,25 @@ import {
   $,
   $$,
   api,
+  closeModalDomOnly,
+  closeModalWithHistory,
   ensureShareCard,
   escapeHtml,
+  openModalWithHistory,
+  registerModalCloser,
   showToast,
   state,
+  syncHistory,
   transitionUi,
-} from './core.js';
-import { renderWeightChart } from './weight-chart.js';
+} from './core.js?v=6';
+import { renderWeightChart } from './weight-chart.js?v=6';
 
 let clientWired = false;
+let obHistoryHandler = null;
+
+export function syncOnboardingHistoryState(popState) {
+  if (obHistoryHandler) obHistoryHandler(popState);
+}
 
 export function stopClipAnimation() {
   if (state.clipAnimFrame) {
@@ -81,14 +91,14 @@ function showBadgeUnlockModal(badge) {
   $('#bu-svg-wrap').innerHTML = renderBadgeSvg({ ...badge, earned: true }, true);
   $('#bu-name').textContent = badge.name;
   $('#bu-desc').textContent = badge.description || '';
-  $('#badge-unlock-overlay')?.classList.remove('hidden');
+  openModalWithHistory('badge-unlock-overlay');
 }
 
 function showLevelUpModal(levelUp) {
   if (!levelUp) return;
   $('#lu-level-num').textContent = `LEVEL ${levelUp.to}`;
   $('#lu-level-name').textContent = String(levelUp.levelName || '').toUpperCase();
-  $('#level-up-overlay')?.classList.remove('hidden');
+  openModalWithHistory('level-up-overlay');
 }
 
 function openBadgeDetail(badge) {
@@ -104,7 +114,7 @@ function openBadgeDetail(badge) {
   $('#bd-progress-text').textContent = `${badge.progressCurrent} / ${badge.progressTarget}`;
   $('#bd-progress-fill').style.width = `${badge.progressPct || 0}%`;
   $('#bd-share-btn').classList.toggle('hidden', !badge.earned);
-  $('#badge-detail-modal')?.classList.remove('hidden');
+  openModalWithHistory('badge-detail-modal');
 }
 
 function renderTrophyRoom() {
@@ -520,14 +530,18 @@ export async function loadClientLeaderboardAndChallenges() {
   }
 }
 
-export function setClientTab(tabName) {
+export function setClientTab(tabName, { push = true, replace = false } = {}) {
   const valid = ['today', 'progress', 'trophies', 'leaderboard', 'profile'];
   const tab = valid.includes(tabName) ? tabName : 'today';
+  state.activeClientTab = tab;
   transitionUi(() => {
     $$('.client-pane').forEach((p) => p.classList.add('hidden'));
     $(`#client-pane-${tab}`)?.classList.remove('hidden');
     $$('[data-client-tab]').forEach((b) => b.classList.toggle('active', b.dataset.clientTab === tab));
   });
+  if (state.activeView === 'client' && (push || replace)) {
+    syncHistory({ view: 'client', tab }, { push, replace });
+  }
   if (tab === 'progress' && state.user) {
     requestAnimationFrame(() => {
       state.weightChartClient = renderWeightChart('cd-weight-chart', state.user);
@@ -696,9 +710,12 @@ export function renderClientDashboard() {
   if (waLink) {
     if (client.trainerWhatsAppLink) {
       waLink.href = client.trainerWhatsAppLink;
+      waLink.target = '_blank';
+      waLink.rel = 'noopener noreferrer';
       waLink.classList.remove('hidden');
     } else {
       waLink.classList.add('hidden');
+      waLink.removeAttribute('href');
     }
   }
 
@@ -890,6 +907,7 @@ export function initClientApp({ onAccountDeleted }) {
   ];
 
   let obState = { step: 2, qIdx: 0, goal: 'Fat Loss & Lean Tone', medical: {} };
+  let obDepth = 0;
   const draftKey = () => (state.user ? `diksha_ob_draft_${state.user.id}` : 'diksha_ob_draft');
   const saveObLocal = () => {
     try { localStorage.setItem(draftKey(), JSON.stringify(obState)); } catch {}
@@ -905,7 +923,7 @@ export function initClientApp({ onAccountDeleted }) {
     } catch {}
   };
 
-  function showObStep(stepNum) {
+  function showObStep(stepNum, { historyMode = 'push' } = {}) {
     obState.step = Math.min(5, Math.max(2, Number(stepNum || 2)));
     const titles = { 2: 'Your goal', 3: 'About you', 4: 'Health check', 5: 'Consent' };
     $('#ob-step-label').textContent = `Step ${obState.step} of 5`;
@@ -915,7 +933,24 @@ export function initClientApp({ onAccountDeleted }) {
     $(`#ob-step-${obState.step}`)?.classList.remove('hidden');
     if (obState.step === 4) renderHcQuestion();
     saveObLocal();
+    if (historyMode === 'push') {
+      obDepth += 1;
+      openModalWithHistory('onboarding-wizard-modal', { step: obState.step });
+    }
   }
+
+  obHistoryHandler = (popState) => {
+    const modal = $('#onboarding-wizard-modal');
+    if (!modal) return;
+    if (popState && popState.modal === 'onboarding-wizard-modal') {
+      obDepth = Math.max(1, obDepth - 1);
+      modal.classList.remove('hidden');
+      showObStep(popState.step || 2, { historyMode: 'none' });
+    } else if (!modal.classList.contains('hidden')) {
+      obDepth = 0;
+      closeModalDomOnly('onboarding-wizard-modal');
+    }
+  };
 
   function renderHcQuestion() {
     const q = HC_QUESTIONS[obState.qIdx];
@@ -1077,16 +1112,26 @@ export function initClientApp({ onAccountDeleted }) {
     if ($('#ob-consent-public')) $('#ob-consent-public').checked = Boolean(state.user.consentPublic);
 
     $('#onboarding-wizard-modal')?.classList.remove('hidden');
-    showObStep(obState.step);
+    obDepth = 0;
+    showObStep(obState.step, { historyMode: 'push' });
   }
 
   $('#btn-open-onboarding')?.addEventListener('click', openOnboardingWizard);
+  const closeObAll = () => {
+    closeModalDomOnly('onboarding-wizard-modal');
+    if (obDepth > 0) {
+      const stepsBack = obDepth;
+      obDepth = 0;
+      window.history.go(-stepsBack);
+    }
+  };
   const closeObLater = async () => {
     saveObLocal();
     await saveObServer({ onboardingStep: obState.step, medical: obState.medical });
-    $('#onboarding-wizard-modal')?.classList.add('hidden');
+    closeObAll();
     renderClientDashboard();
   };
+  registerModalCloser('onboarding-wizard-modal', closeObLater);
   $('#close-onboarding-modal')?.addEventListener('click', closeObLater);
   $('#ob-later-2')?.addEventListener('click', closeObLater);
 
@@ -1109,10 +1154,13 @@ export function initClientApp({ onAccountDeleted }) {
       return;
     }
     await saveObServer({ onboardingStep: 3, goals: { primaryGoal: obState.goal, startingWeight: sw, targetWeight: tw } });
-    showObStep(3);
+    showObStep(3, { historyMode: 'push' });
   });
 
-  $('#ob-back-3')?.addEventListener('click', () => showObStep(2));
+  $('#ob-back-3')?.addEventListener('click', () => {
+    if (obDepth > 1) window.history.back();
+    else showObStep(2, { historyMode: 'none' });
+  });
   $('#ob-next-3')?.addEventListener('click', async () => {
     const err3 = $('#ob-err-3');
     err3?.classList.add('hidden');
@@ -1137,7 +1185,7 @@ export function initClientApp({ onAccountDeleted }) {
     const preferredTime = $('#ob-preferred-time')?.value || '07:00 AM';
     await saveObServer({ onboardingStep: 4, goals: { preferredTime }, medical: medPatch });
     obState.qIdx = 0;
-    showObStep(4);
+    showObStep(4, { historyMode: 'push' });
   });
 
   $('#hc-prev-btn')?.addEventListener('click', () => {
@@ -1145,8 +1193,10 @@ export function initClientApp({ onAccountDeleted }) {
       obState.qIdx -= 1;
       renderHcQuestion();
       saveObLocal();
+    } else if (obDepth > 1) {
+      window.history.back();
     } else {
-      showObStep(3);
+      showObStep(3, { historyMode: 'none' });
     }
   });
 
@@ -1191,7 +1241,8 @@ export function initClientApp({ onAccountDeleted }) {
 
   $('#ob-back-5')?.addEventListener('click', () => {
     obState.qIdx = HC_QUESTIONS.length - 1;
-    showObStep(4);
+    if (obDepth > 1) window.history.back();
+    else showObStep(4, { historyMode: 'none' });
   });
   $('#ob-finish-btn')?.addEventListener('click', async () => {
     const err5 = $('#ob-err-5');
@@ -1224,7 +1275,7 @@ export function initClientApp({ onAccountDeleted }) {
       });
       try { localStorage.removeItem(draftKey()); } catch {}
       state.user = res.client;
-      $('#onboarding-wizard-modal')?.classList.add('hidden');
+      closeObAll();
       renderClientDashboard();
       showToast('Health check saved', 'Your plan is ready (+100 XP earned).');
     } catch (err) {
@@ -1291,11 +1342,12 @@ export function initClientApp({ onAccountDeleted }) {
 
   $('#btn-open-trophy-room')?.addEventListener('click', () => {
     renderTrophyRoom();
-    $('#trophy-room-modal')?.classList.remove('hidden');
+    openModalWithHistory('trophy-room-modal');
   });
-  $('#close-trophy-room')?.addEventListener('click', () => $('#trophy-room-modal')?.classList.add('hidden'));
+  registerModalCloser('trophy-room-modal', () => closeModalWithHistory('trophy-room-modal'));
+  $('#close-trophy-room')?.addEventListener('click', () => closeModalWithHistory('trophy-room-modal'));
   $('#trophy-room-modal')?.addEventListener('click', (e) => {
-    if (e.target.id === 'trophy-room-modal') $('#trophy-room-modal')?.classList.add('hidden');
+    if (e.target.id === 'trophy-room-modal') closeModalWithHistory('trophy-room-modal');
   });
   $$('#tr-filters [data-tr-filter]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -1309,9 +1361,10 @@ export function initClientApp({ onAccountDeleted }) {
     renderTrophyRoom();
   });
 
-  $('#close-badge-detail')?.addEventListener('click', () => $('#badge-detail-modal')?.classList.add('hidden'));
+  registerModalCloser('badge-detail-modal', () => closeModalWithHistory('badge-detail-modal'));
+  $('#close-badge-detail')?.addEventListener('click', () => closeModalWithHistory('badge-detail-modal'));
   $('#badge-detail-modal')?.addEventListener('click', (e) => {
-    if (e.target.id === 'badge-detail-modal') $('#badge-detail-modal')?.classList.add('hidden');
+    if (e.target.id === 'badge-detail-modal') closeModalWithHistory('badge-detail-modal');
   });
   $('#bd-share-btn')?.addEventListener('click', async () => {
     if (!state.selectedBadge || !state.user) return;
@@ -1330,7 +1383,8 @@ export function initClientApp({ onAccountDeleted }) {
     showToast('SHARE CARD READY', `Saved 1080×1350 B&W PNG: ${fname}`);
   });
 
-  $('#bu-close-btn')?.addEventListener('click', () => $('#badge-unlock-overlay')?.classList.add('hidden'));
+  registerModalCloser('badge-unlock-overlay', () => closeModalWithHistory('badge-unlock-overlay'));
+  $('#bu-close-btn')?.addEventListener('click', () => closeModalWithHistory('badge-unlock-overlay'));
   $('#bu-share-btn')?.addEventListener('click', async () => {
     if (!state.lastUnlockedBadge || !state.user) return;
     const shareMod = await ensureShareCard();
@@ -1376,7 +1430,8 @@ export function initClientApp({ onAccountDeleted }) {
     }
   });
 
-  $('#lu-close-btn')?.addEventListener('click', () => $('#level-up-overlay')?.classList.add('hidden'));
+  registerModalCloser('level-up-overlay', () => closeModalWithHistory('level-up-overlay'));
+  $('#lu-close-btn')?.addEventListener('click', () => closeModalWithHistory('level-up-overlay'));
   $('#lu-share-btn')?.addEventListener('click', async () => {
     if (!state.user) return;
     const shareMod = await ensureShareCard();
@@ -1403,9 +1458,10 @@ export function initClientApp({ onAccountDeleted }) {
 
     const isIos = /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.navigator.standalone;
     $('#ios-pwa-guide')?.classList.toggle('hidden', !isIos);
-    $('#reminder-sheet-modal')?.classList.remove('hidden');
+    openModalWithHistory('reminder-sheet-modal');
   };
-  const closeRemSheet = () => $('#reminder-sheet-modal')?.classList.add('hidden');
+  const closeRemSheet = () => closeModalWithHistory('reminder-sheet-modal');
+  registerModalCloser('reminder-sheet-modal', closeRemSheet);
   $('#btn-open-reminder-sheet')?.addEventListener('click', openRemSheet);
   $('#me-open-reminders-btn')?.addEventListener('click', openRemSheet);
   $('#close-reminder-sheet')?.addEventListener('click', closeRemSheet);
@@ -1469,7 +1525,11 @@ export function initClientApp({ onAccountDeleted }) {
       if (!startY) return;
       const dy = (e.changedTouches?.[0]?.clientY || 0) - startY;
       startY = 0;
-      if (dy > 80) backdrop.classList.add('hidden');
+      if (dy > 80) {
+        const customClose = state.modalClosers.get(backdrop.id);
+        if (customClose) customClose();
+        else closeModalWithHistory(backdrop.id);
+      }
     }, { passive: true });
   });
 

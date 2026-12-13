@@ -1475,6 +1475,23 @@ async function runTests() {
       assert.equal(q.text.includes('Diksha'), false);
     }
 
+    // Cache-busting consistency + SPA rewrites + WhatsApp default hidden
+    const coreJs = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'core.js'), 'utf8');
+    const swJs = fs.readFileSync(path.join(__dirname, '..', 'public', 'service-worker.js'), 'utf8');
+    const verMatch = coreJs.match(/ASSET_VERSION\s*=\s*'([^']+)'/);
+    assert.ok(verMatch, 'Expected ASSET_VERSION in core.js');
+    const assetV = verMatch[1];
+    assert.ok(html.includes(`/app.js?v=${assetV}`), `index.html should load app.js?v=${assetV}`);
+    assert.ok(swJs.includes(`diksha-shell-v${assetV}`), `service-worker.js should use diksha-shell-v${assetV}`);
+    assert.ok(html.includes('id="whatsapp-cta-btn"') && html.includes('btn-outline-light hidden'), 'WhatsApp CTA must start hidden');
+    const hintJs = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'route-hint.js'), 'utf8');
+    assert.ok(hintJs.includes("'/join'") && hintJs.includes("'/app/'"), 'route-hint.js must recognize /join and /app/*');
+    const vercelJson = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'vercel.json'), 'utf8'));
+    const rewriteSources = (vercelJson.rewrites || []).map((r) => r.source);
+    for (const s of ['/login', '/join', '/app', '/app/:path*', '/admin']) {
+      assert.ok(rewriteSources.includes(s), `vercel.json missing SPA rewrite for ${s}`);
+    }
+
     // v3 Phase 5: Split bundles, self-hosted fonts, no CDN Chart.js, offline & SW checks
     assert.equal(html.includes('fonts.googleapis.com'), false, 'External Google Fonts link must be removed');
     assert.equal(html.includes('chart.umd.min.js'), false, 'CDN Chart.js must be removed');
@@ -1482,7 +1499,6 @@ async function runTests() {
     assert.ok(fs.existsSync(path.join(__dirname, '..', 'public', 'fonts', 'instrument-serif-latin.woff2')));
     const offHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'offline.html'), 'utf8');
     assert.ok(offHtml.includes("You're offline. Today's session and clip link are saved."));
-    const swJs = fs.readFileSync(path.join(__dirname, '..', 'public', 'service-worker.js'), 'utf8');
     assert.ok(swJs.includes("url.pathname.startsWith('/api/')"));
   }
 
@@ -1648,6 +1664,19 @@ async function runTests() {
       assert.ok(r2035.some((x) => x.clientId === istCid && x.kind === 'missed_followup' && x.skipped === 'deduped'));
 
       assert.equal(sentEvents.length, 3, 'Expected exactly 3 emails (morning, pre, missed) across six 5-minute ticks');
+
+      // TRAINER_WHATSAPP unset vs set behavior in /api/public/showcase and /api/me
+      delete process.env.TRAINER_WHATSAPP;
+      const pubNoWa = await (await fetch(`${base}/api/public/showcase`)).json();
+      assert.equal(pubNoWa.trainerWhatsapp, '');
+      const meNoWa = await (await fetch(`${base}/api/me`, { headers: { Cookie: cookieHeader(istCookies) } })).json();
+      assert.equal(meNoWa.user.trainerWhatsAppLink, '');
+
+      process.env.TRAINER_WHATSAPP = '+91 7715883990';
+      const pubWithWa = await (await fetch(`${base}/api/public/showcase`)).json();
+      assert.equal(pubWithWa.trainerWhatsapp, '+91 7715883990');
+      const meWithWa = await (await fetch(`${base}/api/me`, { headers: { Cookie: cookieHeader(istCookies) } })).json();
+      assert.ok(meWithWa.user.trainerWhatsAppLink.startsWith('https://wa.me/917715883990?text='));
     } finally {
       app.server.closeAllConnections?.();
       app.server.close();

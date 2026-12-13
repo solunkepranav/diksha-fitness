@@ -3,15 +3,18 @@ import {
   $$,
   ASSET_VERSION,
   api,
+  closeModalDomOnly,
   ensureAppStyles,
   getCookie,
   initDialogFocusTrap,
   initRumBeacon,
+  parseRouteLocation,
   registerPwaWorker,
   showToast,
   state,
+  syncHistory,
   transitionUi,
-} from './js/core.js';
+} from './js/core.js?v=6';
 
 let landingMod = null;
 let authMod = null;
@@ -90,7 +93,13 @@ async function ensureLanding() {
 async function ensureAuth() {
   if (!authMod) {
     authMod = await import(`./js/auth.js?v=${ASSET_VERSION}`);
-    authMod.initAuth({ onAuthenticated: handleAuthenticated });
+    authMod.initAuth({
+      onAuthenticated: handleAuthenticated,
+      onBackHome: () => {
+        ensureLanding();
+        setView('portfolio', { replace: true });
+      },
+    });
   }
   return authMod;
 }
@@ -113,8 +122,17 @@ async function ensureAdmin() {
   return adminMod;
 }
 
-function setView(viewName) {
+function setView(viewName, { push = true, replace = false, tab = null, authTab = null, fromPop = false } = {}) {
   delete document.documentElement.dataset.bootView;
+
+  if (state.activeView === 'portfolio' && viewName !== 'portfolio') {
+    state.landingScrollY = window.scrollY;
+  }
+  state.activeView = viewName;
+  if (viewName === 'portfolio') state.sawPortfolio = true;
+  if (tab) state.activeClientTab = tab;
+  if (authTab) state.activeAuthTab = authTab;
+
   transitionUi(() => {
     $$('.view').forEach((v) => v.classList.add('hidden'));
     const target = $(`#view-${viewName}`);
@@ -123,11 +141,27 @@ function setView(viewName) {
     $$('.nav-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.viewTarget === viewName);
     });
-    landingMod?.setMobileMenuOpen(false);
+    if (!fromPop) landingMod?.setMobileMenuOpen(false, { withHistory: false });
+    if (viewName === 'client' && clientMod) {
+      clientMod.setClientTab(state.activeClientTab, { push: false });
+    }
+    if (viewName === 'auth' && authMod) {
+      authMod.setAuthTab(state.activeAuthTab, { push: false });
+    }
     updateStickyCtaVisibility();
   });
 
-  window.scrollTo({ top: 0, behavior: 'instant' });
+  syncHistory(
+    { view: viewName, tab: state.activeClientTab, authTab: state.activeAuthTab },
+    { push, replace }
+  );
+
+  if (viewName === 'portfolio' && fromPop) {
+    window.scrollTo({ top: state.landingScrollY || 0, behavior: 'instant' });
+  } else if (!fromPop) {
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }
+
   if (viewName === 'portfolio' && window.DikshaMotion) {
     setTimeout(() => window.DikshaMotion.refresh(), 60);
   }
@@ -135,16 +169,20 @@ function setView(viewName) {
 
 async function handleAuthenticated(role, opts = {}) {
   updateTopbarAuth();
+  const redirect = state.postAuthRedirect;
+  state.postAuthRedirect = null;
+
   if (role === 'admin') {
     const [adm, list] = await Promise.all([ensureAdmin(), api('/api/admin/clients')]);
     state.adminClients = list.clients || [];
     adm.renderAdminDashboard();
-    setView('admin');
+    setView('admin', { push: false, replace: true });
     showToast('WELCOME DIKSHA', 'Loaded client roster & audit-logged admin session.');
   } else {
     const cl = await ensureClient();
     cl.renderClientDashboard();
-    setView('client');
+    const targetTab = redirect?.view === 'client' && redirect.tab ? redirect.tab : 'today';
+    setView('client', { push: false, replace: true, tab: targetTab });
     if (opts.justSignedUp) {
       showToast('Account created', 'Tap Continue on Today to finish your 2-minute health check.');
     }
@@ -156,10 +194,12 @@ async function handleLogout() {
   state.csrfToken = '';
   state.role = null;
   state.user = null;
+  state.postAuthRedirect = null;
   clientMod?.stopClipAnimation();
   updateTopbarAuth();
-  await ensureLanding();
-  setView('portfolio');
+  const lMod = await ensureLanding();
+  setView('portfolio', { push: false, replace: true });
+  lMod.loadPublicShowcase();
   showToast('SIGNED OUT', 'Your session has ended safely.');
 }
 
@@ -167,10 +207,11 @@ async function handleAccountDeleted() {
   state.csrfToken = '';
   state.role = null;
   state.user = null;
+  state.postAuthRedirect = null;
   clientMod?.stopClipAnimation();
   updateTopbarAuth();
   const lMod = await ensureLanding();
-  setView('portfolio');
+  setView('portfolio', { push: false, replace: true });
   lMod.loadPublicShowcase();
   showToast('ACCOUNT DELETED', 'Your personal, medical, and showcase records have been permanently erased.');
 }
@@ -183,60 +224,123 @@ async function restoreSession() {
     state.user = me.user;
     if (me.quote?.text) state.dailyQuote = me.quote.text;
     updateTopbarAuth();
-    if (me.role === 'admin') {
-      const [adm, list] = await Promise.all([ensureAdmin(), api('/api/admin/clients')]);
-      state.adminClients = list.clients || [];
-      adm.renderAdminDashboard();
-      setView('admin');
-    } else {
-      const cl = await ensureClient();
-      cl.renderClientDashboard();
-      setView('client');
-    }
+    return me;
   } catch {
     state.user = null;
     state.role = null;
     updateTopbarAuth();
+    return null;
   }
 }
 
+async function handlePopState(e) {
+  const pop = e.state && e.state.view ? e.state : parseRouteLocation(window.location);
+
+  landingMod?.setMobileMenuOpen(pop.modal === 'mobile-nav-sheet', { withHistory: false });
+  clientMod?.syncOnboardingHistoryState(pop);
+
+  for (const modalId of [
+    'badge-detail-modal',
+    'trophy-room-modal',
+    'reminder-sheet-modal',
+    'badge-unlock-overlay',
+    'level-up-overlay',
+  ]) {
+    if (pop.modal === modalId) {
+      document.getElementById(modalId)?.classList.remove('hidden');
+    } else {
+      closeModalDomOnly(modalId);
+    }
+  }
+
+  let nextView = pop.view || 'portfolio';
+  if ((nextView === 'client' || nextView === 'admin') && !state.user) {
+    state.postAuthRedirect = { view: nextView, tab: pop.tab || 'today' };
+    await ensureAuth();
+    setView('auth', { push: false, replace: true, authTab: 'login', fromPop: true });
+    return;
+  }
+
+  if (nextView === 'auth' && state.user) {
+    nextView = state.role === 'admin' ? 'admin' : 'client';
+  }
+
+  if (nextView === 'portfolio') {
+    const lMod = await ensureLanding();
+    if (!$('#daily-quote-text')?.textContent?.trim()) lMod.loadPublicShowcase();
+  } else if (nextView === 'auth') {
+    await ensureAuth();
+  } else if (nextView === 'client') {
+    const cl = await ensureClient();
+    cl.renderClientDashboard();
+  } else if (nextView === 'admin') {
+    const adm = await ensureAdmin();
+    adm.renderAdminDashboard();
+  }
+
+  setView(nextView, {
+    push: false,
+    replace: false,
+    tab: pop.tab || 'today',
+    authTab: pop.authTab || 'login',
+    fromPop: true,
+  });
+}
+
 function wireGlobalRouting() {
+  window.addEventListener('popstate', handlePopState);
+
   document.addEventListener('click', async (e) => {
     const target = e.target.closest('[data-view-target]');
     if (target) {
+      e.preventDefault();
       const viewName = target.dataset.viewTarget;
       if (viewName === 'auth') {
         const aMod = await ensureAuth();
-        if (target.dataset.authTab) aMod.setAuthTab(target.dataset.authTab);
-        setView('auth');
+        const nextAuthTab = target.dataset.authTab || 'login';
+        aMod.setAuthTab(nextAuthTab, { push: false });
+        setView('auth', { push: true, authTab: nextAuthTab });
         return;
       }
       if (viewName === 'client') {
+        if (!state.user) {
+          state.postAuthRedirect = { view: 'client', tab: 'today' };
+          await ensureAuth();
+          setView('auth', { push: true, authTab: 'login' });
+          return;
+        }
         const cl = await ensureClient();
-        setView('client');
         cl.renderClientDashboard();
+        setView('client', { push: true, tab: state.activeClientTab || 'today' });
         return;
       }
       if (viewName === 'admin') {
+        if (!state.user || state.role !== 'admin') {
+          state.postAuthRedirect = { view: 'admin' };
+          await ensureAuth();
+          setView('auth', { push: true, authTab: 'login' });
+          return;
+        }
         const adm = await ensureAdmin();
-        setView('admin');
         adm.renderAdminDashboard();
+        setView('admin', { push: true });
         return;
       }
-      setView(viewName);
+      await ensureLanding();
+      setView(viewName, { push: true });
       return;
     }
 
     const tabBtn = e.target.closest('[data-auth-tab]');
     if (tabBtn && !tabBtn.dataset.viewTarget) {
       const aMod = await ensureAuth();
-      aMod.setAuthTab(tabBtn.dataset.authTab);
+      aMod.setAuthTab(tabBtn.dataset.authTab, { push: true });
       return;
     }
 
     const cTabBtn = e.target.closest('[data-client-tab]');
     if (cTabBtn && clientMod) {
-      clientMod.setClientTab(cTabBtn.dataset.clientTab);
+      clientMod.setClientTab(cTabBtn.dataset.clientTab, { push: true });
       return;
     }
 
@@ -253,12 +357,12 @@ function wireGlobalRouting() {
     if (!state.user) return;
     if (state.role === 'admin') {
       const adm = await ensureAdmin();
-      setView('admin');
       adm.renderAdminDashboard();
+      setView('admin', { push: true });
     } else {
       const cl = await ensureClient();
-      setView('client');
       cl.renderClientDashboard();
+      setView('client', { push: true, tab: state.activeClientTab || 'today' });
     }
   });
 
@@ -266,31 +370,38 @@ function wireGlobalRouting() {
 }
 
 window.addEventListener('DOMContentLoaded', async () => {
+  if ('scrollRestoration' in window.history) {
+    window.history.scrollRestoration = 'manual';
+  }
   registerPwaWorker();
   initDialogFocusTrap();
   initRumBeacon();
   wireGlobalRouting();
 
-  const path = window.location.pathname;
+  const initialRoute = parseRouteLocation(window.location);
   const params = new URLSearchParams(window.location.search);
-  const viewParam = params.get('view');
-  const tabParam = params.get('tab');
   const reschedId = params.get('reschedule');
-
-  const wantsClient = path === '/app' || viewParam === 'client';
-  const wantsAdmin = path === '/admin' || viewParam === 'admin';
-  const wantsAuth = path === '/login' || path === '/signup' || viewParam === 'auth';
+  const wantsClient = initialRoute.view === 'client';
+  const wantsAdmin = initialRoute.view === 'admin';
+  const wantsAuth = initialRoute.view === 'auth';
   const hasSessionHint = Boolean(getCookie('diksha_csrf'));
 
   if (wantsClient || wantsAdmin || hasSessionHint) {
-    // Load target app module + styles in parallel with session restore, zero landing waterfall
     const preloadPromise = wantsAdmin ? ensureAdmin() : ensureClient();
-    await Promise.all([preloadPromise, restoreSession()]);
+    const [ , me ] = await Promise.all([preloadPromise, restoreSession()]);
 
-    if ((wantsClient || state.role === 'client') && state.role === 'client') {
-      setView('client');
-      clientMod?.renderClientDashboard();
-      if (tabParam) clientMod?.setClientTab(tabParam);
+    if (me && me.role === 'admin' && (wantsAdmin || wantsAuth || (!wantsClient && hasSessionHint))) {
+      const [adm, list] = await Promise.all([ensureAdmin(), api('/api/admin/clients')]);
+      state.adminClients = list.clients || [];
+      adm.renderAdminDashboard();
+      setView('admin', { push: false, replace: true });
+      return;
+    }
+
+    if (me && me.role === 'client' && (wantsClient || wantsAuth)) {
+      const cl = await ensureClient();
+      cl.renderClientDashboard();
+      setView('client', { push: false, replace: true, tab: initialRoute.tab || 'today' });
       if (reschedId && state.user) {
         await api(`/api/clients/${state.user.id}/sessions/${encodeURIComponent(reschedId)}/reschedule-request`, {
           method: 'POST',
@@ -301,27 +412,23 @@ window.addEventListener('DOMContentLoaded', async () => {
       return;
     }
 
-    if (wantsAdmin && state.role === 'admin') {
-      setView('admin');
-      adminMod?.renderAdminDashboard();
-      return;
-    }
-
-    if (!state.user && (wantsClient || wantsAdmin)) {
+    if (!me && (wantsClient || wantsAdmin)) {
+      state.postAuthRedirect = initialRoute;
       const aMod = await ensureAuth();
-      aMod.setAuthTab('login');
-      setView('auth');
+      aMod.setAuthTab('login', { push: false });
+      setView('auth', { push: false, replace: true, authTab: 'login' });
       return;
     }
   }
 
   if (wantsAuth && !state.user) {
     const aMod = await ensureAuth();
-    aMod.setAuthTab(path === '/signup' ? 'signup' : 'login');
-    setView('auth');
+    aMod.setAuthTab(initialRoute.authTab, { push: false });
+    setView('auth', { push: false, replace: true, authTab: initialRoute.authTab });
     return;
   }
 
   const lMod = await ensureLanding();
+  syncHistory({ view: 'portfolio' }, { push: false, replace: true });
   lMod.loadPublicShowcase();
 });
