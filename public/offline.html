@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#000000" />
+  <title>Offline — Diksha Studio</title>
+  <link rel="stylesheet" href="/styles.css?v=5" />
+</head>
+<body>
+  <main class="container" style="padding: 3.5rem 0; max-width: 560px;">
+    <section class="card-panel dark-card">
+      <span class="status-pill" style="background:#ffffff;color:#000000;padding:0.25rem 0.6rem;font-size:0.75rem;font-weight:700;">OFFLINE</span>
+      <h1 class="editorial-h2 light" style="margin-top:0.85rem;">You're offline. Today's session and clip link are saved.</h1>
+      <p class="muted-light" style="margin-top:0.75rem;">No health or medical records are cached offline. Connect to sync checklist progress or log new measurements.</p>
+      <div id="offline-session-box" style="margin-top:1.25rem;padding:1rem;border:1px solid rgba(255,255,255,0.22);">
+        <strong id="off-title">Today's Session</strong>
+        <p id="off-meta" class="muted-light" style="margin:0.3rem 0 0;">Open Diksha Studio once connected to load your schedule.</p>
+      </div>
+      <div style="margin-top:1.25rem;">
+        <a href="/?view=client&amp;tab=today" class="btn-solid-light" style="display:inline-flex;align-items:center;min-height:48px;">Retry connection</a>
+      </div>
+    </section>
+  </main>
+  <script type="module" src="/js/offline.js?v=5"></script>
+</body>
+</html>

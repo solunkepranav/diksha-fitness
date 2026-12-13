@@ -1,377 +1,260 @@
 (() => {
   'use strict';
 
-  function splitElementText(root) {
-    if (!root || root.dataset.splitted === '1') return [];
-    root.dataset.splitted = '1';
-    const chars = [];
+  function detectMotionTier() {
+    const prefersReduced =
+      window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (prefersReduced) return 'reduced';
 
-    const walk = (node) => {
-      const children = Array.from(node.childNodes);
-      for (const child of children) {
-        if (child.nodeType === Node.TEXT_NODE) {
-          const text = child.nodeValue;
-          if (!text) continue;
-          const frag = document.createDocumentFragment();
-          const tokens = text.split(/(\s+)/);
-          for (const token of tokens) {
-            if (!token) continue;
-            if (/^\s+$/.test(token)) {
-              frag.appendChild(document.createTextNode(' '));
-            } else {
-              const wd = document.createElement('span');
-              wd.className = 'bm-wd';
-              for (const ch of token) {
-                const span = document.createElement('span');
-                span.className = 'bm-ch';
-                span.textContent = ch;
-                wd.appendChild(span);
-                chars.push(span);
-              }
-              frag.appendChild(wd);
-            }
-          }
-          child.parentNode.replaceChild(frag, child);
-        } else if (child.nodeType === Node.ELEMENT_NODE) {
-          walk(child);
-        }
-      }
-    };
+    const saveData = Boolean(navigator.connection && navigator.connection.saveData);
+    const lowMem = typeof navigator.deviceMemory === 'number' && navigator.deviceMemory <= 4;
+    const finePointer =
+      window.matchMedia && window.matchMedia('(pointer: fine)').matches;
+    const isSmallOrTouch = !finePointer || window.innerWidth <= 980;
 
-    walk(root);
-    return chars;
+    if (saveData || lowMem || isSmallOrTouch) return 'lite';
+    return 'full';
   }
 
-  const isMobileViewport = () =>
-    window.innerWidth <= 768 ||
-    (window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+  function revealAllImmediately() {
+    document.querySelectorAll('.bm-reveal').forEach((el) => {
+      el.classList.add('is-visible');
+      el.style.willChange = 'auto';
+    });
+  }
 
-  function initAmbientCanvas() {
-    const canvas = document.getElementById('bm-bg-canvas');
-    if (!canvas) return;
+  function setupLiteScrollReveals() {
+    const targets = Array.from(document.querySelectorAll('.bm-reveal'));
+    if (!targets.length || typeof IntersectionObserver === 'undefined') {
+      revealAllImmediately();
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const el = entry.target;
+          el.style.willChange = 'transform, opacity';
+          el.classList.add('is-visible');
+          el.addEventListener(
+            'transitionend',
+            () => {
+              el.style.willChange = 'auto';
+            },
+            { once: true }
+          );
+          setTimeout(() => {
+            el.style.willChange = 'auto';
+          }, 550);
+          observer.unobserve(el);
+        }
+      },
+      { rootMargin: '0px 0px -6% 0px', threshold: 0.08 }
+    );
+
+    for (const el of targets) observer.observe(el);
+  }
+
+  function loadScriptOnce(src) {
+    return new Promise((resolve, reject) => {
+      const existing = document.querySelector(`script[src="${src}"]`);
+      if (existing) {
+        if (existing.dataset.loaded === '1') return resolve();
+        existing.addEventListener('load', resolve, { once: true });
+        existing.addEventListener('error', reject, { once: true });
+        return;
+      }
+      const s = document.createElement('script');
+      s.src = src;
+      s.async = true;
+      s.addEventListener('load', () => {
+        s.dataset.loaded = '1';
+        resolve();
+      }, { once: true });
+      s.addEventListener('error', reject, { once: true });
+      document.head.appendChild(s);
+    });
+  }
+
+  function initDesktopCanvas(heroEl) {
+    if (!heroEl) return;
+    const canvas = document.createElement('canvas');
+    canvas.className = 'bm-desktop-canvas';
+    canvas.setAttribute('aria-hidden', 'true');
+    heroEl.prepend(canvas);
+
     const ctx = canvas.getContext('2d');
-    const portfolioView = document.getElementById('view-portfolio');
-    let w = (canvas.width = window.innerWidth);
-    let h = (canvas.height = window.innerHeight);
+    if (!ctx) return;
 
-    window.addEventListener('resize', () => {
-      w = canvas.width = window.innerWidth;
-      h = canvas.height = window.innerHeight;
-    }, { passive: true });
+    let dpr = Math.min(1.5, window.devicePixelRatio || 1);
+    let w = heroEl.clientWidth || window.innerWidth;
+    let h = heroEl.clientHeight || window.innerHeight;
 
-    // Deterministic monochrome geometric field (<= 28 particles per Bang Motion §1b)
-    const particles = Array.from({ length: 28 }, (_, idx) => ({
-      bx: ((idx * 137.5) % 100) / 100,
-      by: ((idx * 73.1) % 100) / 100,
-      r: 1 + (idx % 3) * 0.7,
-      speed: 0.25 + (idx % 5) * 0.08,
-      phase: idx * 0.9,
+    const resize = () => {
+      dpr = Math.min(1.5, window.devicePixelRatio || 1);
+      w = heroEl.clientWidth || window.innerWidth;
+      h = heroEl.clientHeight || window.innerHeight;
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    };
+    resize();
+    window.addEventListener('resize', resize, { passive: true });
+
+    const particles = Array.from({ length: 22 }, (_, i) => ({
+      bx: ((i * 137.5) % 100) / 100,
+      by: ((i * 73.1) % 100) / 100,
+      r: 1 + (i % 3) * 0.6,
+      speed: 0.22 + (i % 5) * 0.06,
+      phase: i * 0.9,
     }));
 
+    let inViewport = true;
+    let rafId = null;
     let t = 0;
-    let lastDraw = 0;
-    function render(now = 0) {
-      requestAnimationFrame(render);
-      if (document.hidden || (portfolioView && portfolioView.classList.contains('hidden'))) {
-        return;
-      }
-      const mobile = isMobileViewport();
-      if (mobile && now - lastDraw < 32) {
-        return;
-      }
-      if (window.scrollY > window.innerHeight * 4.1) {
-        return;
-      }
-      lastDraw = now;
-      t += mobile ? 0.018 : 0.012;
+
+    function draw() {
+      rafId = null;
+      if (!inViewport || document.hidden || heroEl.closest('.hidden')) return;
+      t += 0.012;
       ctx.clearRect(0, 0, w, h);
 
-      // Subtle architectural rings breathing deterministically
-      const cx = w * 0.5;
-      const cy = h * 0.5;
+      const cx = w * 0.68;
+      const cy = h * 0.48;
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.06)';
       ctx.lineWidth = 1;
-      for (let i = 1; i <= 3; i++) {
-        const radius = Math.min(w, h) * (0.22 * i) + Math.sin(t + i) * 8;
+      for (let i = 1; i <= 3; i += 1) {
+        const radius = Math.min(w, h) * (0.19 * i) + Math.sin(t + i) * 6;
         ctx.beginPath();
         ctx.arc(cx, cy, radius, 0, Math.PI * 2);
         ctx.stroke();
       }
 
-      // Crosshair lines
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.04)';
-      ctx.beginPath();
-      ctx.moveTo(cx, 0);
-      ctx.lineTo(cx, h);
-      ctx.moveTo(0, cy);
-      ctx.lineTo(w, cy);
-      ctx.stroke();
-
-      // Restrained monochrome particles
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
-      const step = mobile ? 2 : 1;
-      for (let i = 0; i < particles.length; i += step) {
-        const p = particles[i];
-        const x = p.bx * w + Math.sin(t * p.speed + p.phase) * 26;
-        const y = p.by * h + Math.cos(t * p.speed + p.phase) * 18;
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
+      for (const p of particles) {
+        const x = p.bx * w + Math.sin(t * p.speed + p.phase) * 20;
+        const y = p.by * h + Math.cos(t * p.speed + p.phase) * 14;
         ctx.beginPath();
         ctx.arc(x, y, p.r, 0, Math.PI * 2);
         ctx.fill();
       }
-    }
-    requestAnimationFrame(render);
-  }
 
-  function initBangMotion() {
-    const prefersReduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (prefersReduced) {
-      window.DikshaMotion = { refresh() {}, stopAutoplay() {} };
-      return;
+      rafId = requestAnimationFrame(draw);
     }
 
-    initAmbientCanvas();
-
-    if (typeof gsap === 'undefined' || typeof ScrollTrigger === 'undefined') {
-      return;
-    }
-    gsap.registerPlugin(ScrollTrigger);
-
-    const world = document.getElementById('bm-world');
-    const track = document.getElementById('bm-scroll-track');
-    const dots = Array.from(document.querySelectorAll('#bm-scene-indicators .dot'));
-    const autoplayBtn = document.getElementById('bm-autoplay-btn');
-    const blurX = document.getElementById('bm-blur-x-node');
-    const blurY = document.getElementById('bm-blur-y-node');
-    const liveKgEl = document.getElementById('bm-live-kg');
-    const proofBar = document.getElementById('bm-proof-bar');
-    const debugBar = document.getElementById('bm-debug-bar');
-    const debugSlider = document.getElementById('bm-debug-slider');
-    const debugTime = document.getElementById('bm-debug-time');
-
-    if (!world || !track) return;
-
-    // Split headlines for kinetic per-character motion
-    const s1Chars = splitElementText(document.querySelector('#bm-scene-1 .bm-headline'));
-    const s2Chars = splitElementText(document.querySelector('#bm-scene-2 .bm-headline'));
-    const s3Chars = splitElementText(document.querySelector('#bm-scene-3 .bm-headline'));
-    const s4Chars = splitElementText(document.querySelector('#bm-scene-4 .bm-headline'));
-
-    const applyBlurX = (val) => {
-      if (blurX && !isMobileViewport()) blurX.setAttribute('stdDeviation', val);
-    };
-    const applyBlurY = (val) => {
-      if (blurY && !isMobileViewport()) blurY.setAttribute('stdDeviation', val);
+    const startIfReady = () => {
+      if (inViewport && !document.hidden && !heroEl.closest('.hidden') && !rafId) {
+        rafId = requestAnimationFrame(draw);
+      }
     };
 
-    // Scene 1 opening kinetic entrance (autoplay on load)
-    const introTl = gsap.timeline();
-    if (s1Chars.length) {
-      introTl.fromTo(
-        s1Chars,
-        { opacity: 0, yPercent: 65, scaleY: 1.35 },
-        {
-          opacity: 1,
-          yPercent: 0,
-          scaleY: 1,
-          duration: 0.75,
-          ease: 'power4.out',
-          stagger: 0.018,
-          onUpdate() {
-            const p = Math.max(0, 1 - this.progress() * 1.6);
-            applyBlurY(`0 ${Number((p * 14).toFixed(2))}`);
-          },
-          onComplete() {
-            applyBlurY('0 0');
-          },
-        }
+    if (typeof IntersectionObserver !== 'undefined') {
+      const obs = new IntersectionObserver(
+        (entries) => {
+          inViewport = Boolean(entries[0]?.isIntersecting);
+          if (inViewport) startIfReady();
+          else if (rafId) {
+            cancelAnimationFrame(rafId);
+            rafId = null;
+          }
+        },
+        { threshold: 0.05 }
       );
-    }
-    introTl.fromTo(
-      '#bm-scene-1 .bm-stat-chip',
-      { opacity: 0, y: 18 },
-      { opacity: 1, y: 0, duration: 0.5, stagger: 0.09, ease: 'power3.out' },
-      '-=0.35'
-    );
-
-    // Master Camera Rig Timeline (deterministic, scrubbed by ScrollTrigger or Autoplay)
-    const counterObj = { kg: 85, pct: 0 };
-    const master = gsap.timeline({
-      paused: true,
-      defaults: { ease: 'none' },
-      onUpdate() {
-        const prog = master.progress();
-        const activeIdx = Math.min(3, Math.floor(prog * 3.99));
-        dots.forEach((d, idx) => d.classList.toggle('active', idx === activeIdx));
-        if (debugSlider && debugTime) {
-          debugSlider.value = Math.round(prog * 1000);
-          debugTime.textContent = `${master.time().toFixed(2)}s`;
-        }
-      },
-    });
-
-    // Whip pan Scene 1 -> Scene 2 (0s to 3s)
-    master
-      .to(world, {
-        xPercent: -25,
-        duration: 2.2,
-        ease: 'power2.inOut',
-        onUpdate() {
-          const bell = Math.sin(this.progress() * Math.PI);
-          applyBlurX(`${(bell * 16).toFixed(2)} 0`);
-        },
-        onComplete() {
-          applyBlurX('0 0');
-        },
-      })
-      .fromTo(
-        s2Chars,
-        { opacity: 0, xPercent: -35 },
-        { opacity: 1, xPercent: 0, duration: 1.2, stagger: 0.015, ease: 'power3.out' },
-        '<0.6'
-      )
-      .to(
-        counterObj,
-        {
-          kg: 69,
-          pct: 80,
-          duration: 1.4,
-          ease: 'power2.out',
-          onUpdate() {
-            if (liveKgEl) liveKgEl.innerHTML = `${Math.round(counterObj.kg)}<small>kg</small>`;
-            if (proofBar) proofBar.style.width = `${Math.round(counterObj.pct)}%`;
-          },
-        },
-        '<0.3'
-      )
-      // Hold beat + subtle push on Scene 2
-      .to('#bm-scene-2 .bm-pocket-light', { scale: 1.015, duration: 0.9 })
-      // Whip pan Scene 2 -> Scene 3
-      .to(world, {
-        xPercent: -50,
-        duration: 2.2,
-        ease: 'power2.inOut',
-        onUpdate() {
-          const bell = Math.sin(this.progress() * Math.PI);
-          applyBlurX(`${(bell * 16).toFixed(2)} 0`);
-        },
-        onComplete() {
-          applyBlurX('0 0');
-        },
-      })
-      .fromTo(
-        s3Chars,
-        { opacity: 0, yPercent: 50 },
-        { opacity: 1, yPercent: 0, duration: 1.2, stagger: 0.014, ease: 'power3.out' },
-        '<0.6'
-      )
-      .fromTo(
-        '#bm-scene-3 .hud-bar-item',
-        { opacity: 0, x: 24 },
-        { opacity: 1, x: 0, duration: 0.8, stagger: 0.14, ease: 'power3.out' },
-        '<0.3'
-      )
-      .to('#bm-scene-3 .bm-hud-mock', { y: -6, duration: 0.9 })
-      // Whip pan Scene 3 -> Scene 4
-      .to(world, {
-        xPercent: -75,
-        duration: 2.2,
-        ease: 'power2.inOut',
-        onUpdate() {
-          const bell = Math.sin(this.progress() * Math.PI);
-          applyBlurX(`${(bell * 16).toFixed(2)} 0`);
-        },
-        onComplete() {
-          applyBlurX('0 0');
-        },
-      })
-      .fromTo(
-        s4Chars,
-        { opacity: 0, yPercent: 55 },
-        { opacity: 1, yPercent: 0, duration: 1.2, stagger: 0.015, ease: 'power3.out' },
-        '<0.6'
-      )
-      .fromTo(
-        '#bm-scene-4 .bm-cta-row',
-        { opacity: 0, y: 18 },
-        { opacity: 1, y: 0, duration: 0.8, ease: 'power2.out' },
-        '<0.35'
-      );
-
-    // Connect ScrollTrigger to master timeline
-    const st = ScrollTrigger.create({
-      trigger: track,
-      start: 'top top',
-      end: 'bottom bottom',
-      scrub: isMobileViewport() ? 0.35 : 0.8,
-      onUpdate(self) {
-        if (!isAutoplaying) {
-          master.progress(self.progress);
-        }
-      },
-    });
-
-    // Click scene dots to jump smoothly via scroll
-    dots.forEach((dot, idx) => {
-      dot.addEventListener('click', () => {
-        stopAutoplay();
-        const targetScroll = st.start + ((st.end - st.start) * idx) / 3;
-        window.scrollTo({ top: targetScroll, behavior: 'smooth' });
-      });
-    });
-
-    // Autoplay Reel Mode (Bang Motion deterministic playback)
-    let isAutoplaying = false;
-    let reelTween = null;
-
-    function stopAutoplay() {
-      if (!isAutoplaying) return;
-      isAutoplaying = false;
-      if (reelTween) reelTween.kill();
-      if (autoplayBtn) autoplayBtn.textContent = 'Autoplay Reel';
+      obs.observe(heroEl);
     }
 
-    if (autoplayBtn) {
-      autoplayBtn.addEventListener('click', () => {
-        if (isAutoplaying) {
-          stopAutoplay();
-          return;
-        }
-        isAutoplaying = true;
-        autoplayBtn.textContent = 'Stop Reel';
-        master.progress(0);
-        reelTween = gsap.to(master, {
-          progress: 1,
-          duration: 12,
-          ease: 'none',
-          repeat: -1,
-        });
-      });
-    }
-
-    // ?debug=1 scrub panel + postMessage {progress} bridge (build-motion-layer.md)
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('debug') === '1' && debugBar && debugSlider) {
-      debugBar.classList.remove('hidden');
-      debugSlider.addEventListener('input', () => {
-        stopAutoplay();
-        master.progress(Number(debugSlider.value) / 1000);
-      });
-    }
-
-    window.addEventListener('message', (ev) => {
-      if (ev.data && typeof ev.data.progress === 'number') {
-        stopAutoplay();
-        master.progress(Math.min(1, Math.max(0, ev.data.progress)));
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      } else {
+        startIfReady();
       }
     });
 
+    startIfReady();
+  }
+
+  async function initFullDesktopMotion() {
+    const portfolio = document.getElementById('view-portfolio');
+    if (!portfolio || portfolio.classList.contains('hidden')) {
+      setupLiteScrollReveals();
+      return;
+    }
+
+    const hero = document.getElementById('bm-hero');
+    initDesktopCanvas(hero);
+    setupLiteScrollReveals();
+
+    // Load GSAP only on desktop fine pointer and only after first paint
+    try {
+      await loadScriptOnce('https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js');
+      await loadScriptOnce('https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/ScrollTrigger.min.js');
+      if (typeof window.gsap === 'undefined' || typeof window.ScrollTrigger === 'undefined') return;
+
+      const { gsap, ScrollTrigger } = window;
+      gsap.registerPlugin(ScrollTrigger);
+
+      // Cheap transform/opacity step-card choreography across ~220dvh desktop scroll without SVG blur filters
+      const stepCards = gsap.utils.toArray('#how-it-works .step-card');
+      if (stepCards.length) {
+        gsap.fromTo(
+          stepCards,
+          { opacity: 0.15, y: 24 },
+          {
+            opacity: 1,
+            y: 0,
+            duration: 0.5,
+            stagger: 0.1,
+            ease: 'power2.out',
+            clearProps: 'willChange',
+            scrollTrigger: {
+              trigger: '#how-it-works',
+              start: 'top 78%',
+              once: true,
+            },
+          }
+        );
+      }
+    } catch {
+      // Fall back silently to CSS reveals if CDN fails
+    }
+  }
+
+  function initMotion() {
+    const tier = detectMotionTier();
+    document.documentElement.dataset.motion = tier;
+
+    if (tier === 'reduced') {
+      revealAllImmediately();
+      window.DikshaMotion = { tier, refresh() {} };
+      return;
+    }
+
+    if (tier === 'lite') {
+      setupLiteScrollReveals();
+      window.DikshaMotion = { tier, refresh() {} };
+      return;
+    }
+
+    // Defer desktop GSAP injection until after first paint
+    const scheduleDesktop = () => {
+      if (typeof requestIdleCallback === 'function') {
+        requestIdleCallback(() => initFullDesktopMotion(), { timeout: 600 });
+      } else {
+        setTimeout(() => initFullDesktopMotion(), 50);
+      }
+    };
+    requestAnimationFrame(scheduleDesktop);
+
     window.DikshaMotion = {
+      tier,
       refresh() {
-        ScrollTrigger.refresh();
+        if (window.ScrollTrigger) window.ScrollTrigger.refresh();
       },
-      stopAutoplay,
     };
   }
 
-  window.addEventListener('DOMContentLoaded', initBangMotion);
+  window.addEventListener('DOMContentLoaded', initMotion);
 })();

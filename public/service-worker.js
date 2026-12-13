@@ -1,9 +1,78 @@
-self.addEventListener('install', () => {
-  self.skipWaiting();
+const CACHE_NAME = 'diksha-shell-v5';
+const PRECACHE_URLS = [
+  '/',
+  '/index.html',
+  '/offline.html',
+  '/styles.css?v=5',
+  '/styles-app.css?v=5',
+  '/app.js?v=5',
+  '/motion.js?v=5',
+  '/js/route-hint.js?v=5',
+  '/js/core.js?v=5',
+  '/js/landing.js?v=5',
+  '/js/client-app.js?v=5',
+  '/js/weight-chart.js?v=5',
+  '/js/offline.js?v=5',
+  '/fonts/plus-jakarta-sans-latin.woff2',
+  '/fonts/instrument-serif-latin.woff2',
+  '/icons/icon-192.svg',
+  '/manifest.webmanifest',
+];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(PRECACHE_URLS).catch(() => {})).then(() => self.skipWaiting())
+  );
 });
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(
+    caches.keys().then((keys) =>
+      Promise.all(
+        keys
+          .filter((k) => k.startsWith('diksha-shell-') && k !== CACHE_NAME)
+          .map((k) => caches.delete(k))
+      )
+    ).then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener('fetch', (event) => {
+  const req = event.request;
+  if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+
+  // Never cache API, health, medical, or export responses
+  if (url.pathname.startsWith('/api/')) return;
+
+  // Navigation requests: network first, offline shell fallback
+  if (req.mode === 'navigate') {
+    event.respondWith(
+      fetch(req).catch(async () => {
+        const cache = await caches.open(CACHE_NAME);
+        return (await cache.match('/offline.html')) || (await cache.match('/index.html')) || Response.error();
+      })
+    );
+    return;
+  }
+
+  // Static shell assets: stale-while-revalidate
+  const isStatic = /\.(css|js|mjs|woff2|svg|png|jpg|webp|webmanifest)$/.test(url.pathname);
+  if (isStatic) {
+    event.respondWith(
+      caches.open(CACHE_NAME).then(async (cache) => {
+        const cached = await cache.match(req);
+        const fetchPromise = fetch(req)
+          .then((netRes) => {
+            if (netRes && netRes.ok) cache.put(req, netRes.clone());
+            return netRes;
+          })
+          .catch(() => cached);
+        return cached || fetchPromise;
+      })
+    );
+  }
 });
 
 self.addEventListener('push', (event) => {

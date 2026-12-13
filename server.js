@@ -1,11 +1,14 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
+const zlib = require('node:zlib');
 
 const { initDb } = require('./db');
 const { verifyPassword, randomToken } = require('./lib/crypto');
 const {
   signupSchema,
+  quickSignupSchema,
+  onboardingUpdateSchema,
   loginSchema,
   clientSelfUpdateSchema,
   measurementSchema,
@@ -50,6 +53,7 @@ const {
   getClientFull,
   listAllClients,
   updateClientSelf,
+  updateClientOnboarding,
   updateClientAdmin,
   deleteClientAccount,
   getPublicShowcase,
@@ -145,8 +149,8 @@ function securityHeaders() {
     'Content-Security-Policy': [
       "default-src 'self'",
       "script-src 'self' https://cdn.jsdelivr.net",
-      "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-      "font-src 'self' https://fonts.gstatic.com",
+      "style-src 'self' 'unsafe-inline'",
+      "font-src 'self'",
       "img-src 'self' data: blob:",
       "frame-src https://www.youtube.com https://player.vimeo.com",
       "connect-src 'self'",
@@ -242,7 +246,19 @@ async function createApp(dbOptions = {}) {
     return { ok: true, dialect, remindersCount: reminders.length, weeklyAwardsCount: weeklyAwards.length };
   }
 
+  const rumStats = { samples: 0, lcpSum: 0, inpSum: 0, clsSum: 0 };
+
   async function handler(req, res) {
+    const startNs = process.hrtime.bigint();
+    const rawWriteHead = res.writeHead.bind(res);
+    res.writeHead = (status, headers = {}) => {
+      const durMs = (Number(process.hrtime.bigint() - startNs) / 1e6).toFixed(1);
+      return rawWriteHead(status, {
+        'Server-Timing': `app;dur=${durMs}`,
+        ...headers,
+      });
+    };
+
     const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     const pathname = urlObj.pathname;
     const ip = getClientIp(req);
@@ -261,6 +277,7 @@ async function createApp(dbOptions = {}) {
           '/api/auth/reset-password',
           '/api/auth/verify-email',
           '/api/leads',
+          '/api/rum',
         ].includes(pathname);
 
         if (session && isMutating && !csrfExempt) {
@@ -295,6 +312,7 @@ async function createApp(dbOptions = {}) {
           return sendJson(res, 200, {
             transformations: await getPublicShowcase(db),
             quote: getDailyQuote(),
+            trainerWhatsapp: process.env.TRAINER_WHATSAPP || '',
           });
         }
 
@@ -302,6 +320,19 @@ async function createApp(dbOptions = {}) {
           const data = parseWithSchema(leadSchema, await readBody(req));
           await createLead(db, data);
           return sendJson(res, 201, { ok: true });
+        }
+
+        if (req.method === 'POST' && pathname === '/api/rum') {
+          const body = await readBody(req).catch(() => ({}));
+          if (body && typeof body === 'object') {
+            rumStats.samples += 1;
+            if (Number.isFinite(Number(body.lcp))) rumStats.lcpSum += Number(body.lcp);
+            if (Number.isFinite(Number(body.inp))) rumStats.inpSum += Number(body.inp);
+            if (Number.isFinite(Number(body.cls))) rumStats.clsSum += Number(body.cls);
+          }
+          res.writeHead(204, { 'Cache-Control': 'no-store', ...securityHeaders() });
+          res.end();
+          return;
         }
 
         if (req.method === 'POST' && pathname === '/api/auth/login') {
@@ -325,7 +356,9 @@ async function createApp(dbOptions = {}) {
         }
 
         if (req.method === 'POST' && pathname === '/api/auth/signup') {
-          const body = parseWithSchema(signupSchema, await readBody(req));
+          const rawBody = await readBody(req);
+          const schema = rawBody && rawBody.quickSignup ? quickSignupSchema : signupSchema;
+          const body = parseWithSchema(schema, rawBody);
           const client = stripAdminOnlyFields(await createClient(db, body));
           const { rawToken, csrfToken } = await createAuthSession(db, client.id);
           return sendJson(
@@ -379,7 +412,7 @@ async function createApp(dbOptions = {}) {
           }
           const client = stripAdminOnlyFields(await getClientFull(db, session.userId));
           if (!client) return sendJson(res, 404, { error: 'Client not found' });
-          return sendJson(res, 200, { role: 'client', csrfToken: session.csrfToken, user: client });
+          return sendJson(res, 200, { role: 'client', csrfToken: session.csrfToken, user: client, quote: getDailyQuote() });
         }
 
         // Dev-only reminder trigger (disabled in production)
@@ -661,6 +694,12 @@ async function createApp(dbOptions = {}) {
             return sendJson(res, 200, { client: updated });
           }
 
+          if (req.method === 'PUT' && subRoute === 'onboarding') {
+            const patch = parseWithSchema(onboardingUpdateSchema, await readBody(req));
+            const updated = stripAdminOnlyFields(await updateClientOnboarding(db, clientId, patch));
+            return sendJson(res, 200, { client: updated });
+          }
+
           if (req.method === 'GET' && subRoute === 'export-json') {
             return sendJson(res, 200, { exportedAt: new Date().toISOString(), client: stripAdminOnlyFields(existing) });
           }
@@ -801,6 +840,17 @@ async function createApp(dbOptions = {}) {
     }
 
     const ext = path.extname(filePath).toLowerCase();
+    const isHtml = ext === '.html';
+    const hasImmutablePrefix = pathname.startsWith('/fonts/') || pathname.startsWith('/icons/') || urlObj.searchParams.has('v');
+    const cacheControl = isHtml
+      ? 'no-cache'
+      : hasImmutablePrefix
+        ? 'public, max-age=31536000, immutable'
+        : 'public, max-age=3600, stale-while-revalidate=86400';
+
+    const compressible = ['.html', '.css', '.js', '.json', '.svg', '.webmanifest'].includes(ext);
+    const acceptEnc = String(req.headers['accept-encoding'] || '');
+
     return new Promise((resolve) => {
       fs.readFile(filePath, (readErr, buf) => {
         if (readErr) {
@@ -808,12 +858,24 @@ async function createApp(dbOptions = {}) {
           res.end('Not found');
           return resolve();
         }
-        res.writeHead(200, {
+        const headers = {
           'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
-          'Cache-Control': 'no-store',
+          'Cache-Control': cacheControl,
+          Vary: 'Accept-Encoding',
           ...securityHeaders(),
-        });
-        res.end(buf);
+        };
+        let payload = buf;
+        if (compressible && buf.length > 512) {
+          if (acceptEnc.includes('br')) {
+            payload = zlib.brotliCompressSync(buf);
+            headers['Content-Encoding'] = 'br';
+          } else if (acceptEnc.includes('gzip')) {
+            payload = zlib.gzipSync(buf);
+            headers['Content-Encoding'] = 'gzip';
+          }
+        }
+        res.writeHead(200, headers);
+        res.end(payload);
         resolve();
       });
     });

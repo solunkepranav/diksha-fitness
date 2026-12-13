@@ -7,33 +7,15 @@
   <title>DIKSHA — Physical Training &amp; Client Transformation Studio</title>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/icons/icon-192.svg" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Syne:wght@600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css" />
-  <!-- GSAP + ScrollTrigger for Bang Motion choreography -->
-  <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js" defer></script>
-  <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/ScrollTrigger.min.js" defer></script>
-  <!-- Chart.js for monochrome client analytics -->
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js" defer></script>
+  <link rel="preload" as="font" type="font/woff2" href="/fonts/plus-jakarta-sans-latin.woff2" crossorigin />
+  <script src="/js/route-hint.js?v=5"></script>
+  <link rel="stylesheet" href="/styles.css?v=5" />
 </head>
 <body>
-  <!-- Directional SVG Motion Blur Filters (Bang Motion Technique §2) -->
-  <svg class="svg-defs" aria-hidden="true">
-    <defs>
-      <filter id="bm-blur-x" x="-70%" y="-70%" width="240%" height="240%">
-        <feGaussianBlur id="bm-blur-x-node" in="SourceGraphic" stdDeviation="0 0" />
-      </filter>
-      <filter id="bm-blur-y" x="-70%" y="-70%" width="240%" height="240%">
-        <feGaussianBlur id="bm-blur-y-node" in="SourceGraphic" stdDeviation="0 0" />
-      </filter>
-    </defs>
-  </svg>
-
   <!-- Persistent Top Navigation -->
   <header class="topbar" id="topbar">
     <div class="topbar-inner">
-      <a href="#portfolio" class="brand" data-nav="portfolio">
+      <a href="#portfolio" class="brand" data-view-target="portfolio">
         <span class="brand-mark" aria-hidden="true">
           <svg viewBox="0 0 32 32" width="26" height="26" fill="none">
             <rect x="2" y="2" width="28" height="28" stroke="currentColor" stroke-width="1.5" />
@@ -41,639 +23,291 @@
             <line x1="21" y1="9" x2="21" y2="23" stroke="currentColor" stroke-width="1.5" />
           </svg>
         </span>
-        <span class="brand-text">DIKSHA <span class="brand-sub">STUDIO</span></span>
+        <span class="brand-text">Diksha</span>
       </a>
 
       <nav class="nav-links" aria-label="Primary">
-        <button class="nav-btn active" data-view-target="portfolio">Portfolio</button>
-        <button class="nav-btn" data-view-target="auth" id="nav-auth-btn">Join / Sign In</button>
-        <button class="nav-btn hidden" data-view-target="client" id="nav-client-btn">My Dashboard</button>
-        <button class="nav-btn hidden" data-view-target="admin" id="nav-admin-btn">Diksha Admin</button>
+        <button type="button" class="nav-btn active" data-view-target="portfolio">Studio</button>
+        <button type="button" class="nav-btn" data-view-target="auth" data-auth-tab="signup" id="nav-auth-btn">Join</button>
+        <button type="button" class="nav-btn hidden" data-view-target="client" id="nav-client-btn">My Dashboard</button>
+        <button type="button" class="nav-btn hidden" data-view-target="admin" id="nav-admin-btn">Admin</button>
       </nav>
 
       <div class="topbar-actions">
-        <span class="session-pill hidden" id="topbar-user-pill"></span>
-        <button class="btn-outline-sm hidden" id="topbar-logout-btn">Sign Out</button>
-        <button class="btn-solid-sm" data-view-target="auth" data-auth-tab="login" id="topbar-signin-btn">Sign In</button>
+        <button type="button" class="session-pill hidden" id="topbar-user-pill"></button>
+        <button type="button" class="btn-outline-sm hidden" id="topbar-logout-btn">Sign out</button>
+        <button type="button" class="btn-solid-sm" data-view-target="auth" data-auth-tab="login" id="topbar-signin-btn">Sign in</button>
+        <button type="button" class="hamburger-btn" id="mobile-menu-btn" aria-label="Open menu" aria-expanded="false" aria-controls="mobile-nav-sheet">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <line x1="3" y1="7" x2="21" y2="7" />
+            <line x1="3" y1="12" x2="21" y2="12" />
+            <line x1="3" y1="17" x2="21" y2="17" />
+          </svg>
+        </button>
       </div>
     </div>
   </header>
 
+  <!-- Mobile Bottom Sheet Navigation Menu -->
+  <div class="sheet-backdrop hidden" id="mobile-nav-sheet" role="dialog" aria-modal="true" aria-label="Navigation menu">
+    <div class="bottom-sheet-card" role="document">
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <div class="sheet-head">
+        <strong>Diksha Studio</strong>
+        <button type="button" class="icon-close dark-close" id="mobile-menu-close" aria-label="Close menu">&times;</button>
+      </div>
+      <nav class="sheet-nav-list">
+        <button type="button" class="sheet-nav-item" data-view-target="auth" data-auth-tab="signup" id="sheet-join-btn">Join coaching</button>
+        <button type="button" class="sheet-nav-item" data-view-target="auth" data-auth-tab="login" id="sheet-signin-btn">Sign in</button>
+        <button type="button" class="sheet-nav-item hidden" data-view-target="client" id="sheet-client-btn">My dashboard</button>
+        <button type="button" class="sheet-nav-item hidden" data-view-target="admin" id="sheet-admin-btn">Coach console</button>
+        <button type="button" class="sheet-nav-item hidden" id="sheet-logout-btn">Sign out</button>
+      </nav>
+    </div>
+  </div>
+
   <!-- Toast & Reminder Notification Stack -->
   <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
 
-  <!-- ==================== VIEW 1: PORTFOLIO & BANG MOTION WORLD ==================== -->
+  <!-- ==================== VIEW 1: PORTFOLIO (5 CLEAN SECTIONS) ==================== -->
   <main id="view-portfolio" class="view active">
-    <!-- Bang Motion Kinetic Camera Stage (ScrollTrigger Scrubbed + Playable) -->
-    <section class="bm-scroll-track" id="bm-scroll-track" aria-label="Kinetic Motion Reel">
-      <canvas id="bm-bg-canvas" aria-hidden="true"></canvas>
-
-      <div class="bm-viewport" id="bm-viewport">
-        <!-- Camera Rig: #bm-world transforms across scenes rather than static fading slides -->
-        <div class="bm-world" id="bm-world">
-          <!-- SCENE 1: OBSIDIAN — Kinetic Identity -->
-          <div class="bm-panel bm-dark" id="bm-scene-1">
-            <div class="bm-pocket">
-              <div class="bm-meta-row">
-                <span class="mono-kicker">PHYSICAL TRAINING &amp; RECOMPOSITION</span>
-                <span class="mono-kicker">01 / 04</span>
-              </div>
-              <h1 class="bm-headline bm-xl" data-split="true" data-anim="up">
-                Strength is quiet.
-                <span class="bm-serif-italic">Results</span> speak loud.
-              </h1>
-              <div class="bm-scene1-foot">
-                <div class="bm-stat-chip">
-                  <span class="mono-label">COACH</span>
-                  <strong>Diksha Verma</strong>
-                </div>
-                <div class="bm-stat-chip">
-                  <span class="mono-label">CADENCE</span>
-                  <strong>4 Sessions / Week</strong>
-                </div>
-                <div class="bm-stat-chip">
-                  <span class="mono-label">SYSTEM</span>
-                  <strong>Medical-First &middot; Clip-Guided</strong>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- SCENE 2: GALLERY WHITE — Featured Transformation Proof -->
-          <div class="bm-panel bm-light" id="bm-scene-2">
-            <div class="bm-pocket-light">
-              <div class="bm-meta-row">
-                <span class="mono-kicker dark">CONSENTED CLIENT CASE STUDY</span>
-                <span class="mono-kicker dark">02 / 04</span>
-              </div>
-              <div class="bm-proof-layout">
-                <div>
-                  <h2 class="bm-headline bm-lg ink" data-split="true" data-anim="left">
-                    Steady habits over <span class="bm-under">five months</span>
-                  </h2>
-                  <p class="bm-subcopy ink">
-                    Ananya’s documented journey from 85 kg baseline to 69 kg today toward her 65 kg goal — built on four consistent sessions a week. Individual results vary.
-                  </p>
-                </div>
-                <div class="bm-counter-card">
-                  <div class="bm-weight-rail">
-                    <div>
-                      <span class="mono-label dark">START</span>
-                      <div class="bm-big-num">85<small>kg</small></div>
-                    </div>
-                    <div class="bm-arrow-line" aria-hidden="true"><span></span></div>
-                    <div>
-                      <span class="mono-label dark">CURRENT</span>
-                      <div class="bm-big-num" id="bm-live-kg">69<small>kg</small></div>
-                    </div>
-                    <div class="bm-arrow-line dashed" aria-hidden="true"><span></span></div>
-                    <div>
-                      <span class="mono-label dark">TARGET</span>
-                      <div class="bm-big-num muted">65<small>kg</small></div>
-                    </div>
-                  </div>
-                  <div class="bm-progress-track">
-                    <div class="bm-progress-fill" id="bm-proof-bar" style="width: 80%"></div>
-                  </div>
-                  <div class="bm-progress-caption">
-                    <span>80% OF GOAL ACHIEVED</span>
-                    <span>4.0 KG REMAINING</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- SCENE 3: OBSIDIAN — Zero-Miss Session Reminder & Workout Clips -->
-          <div class="bm-panel bm-dark" id="bm-scene-3">
-            <div class="bm-pocket">
-              <div class="bm-meta-row">
-                <span class="mono-kicker">NEVER MISS A SESSION</span>
-                <span class="mono-kicker">03 / 04</span>
-              </div>
-              <div class="bm-session-stage">
-                <div class="bm-session-copy">
-                  <h2 class="bm-headline bm-lg" data-split="true" data-anim="up">
-                    Today’s plan. Exact hour. <span class="bm-serif-italic">Guided clip.</span>
-                  </h2>
-                  <p class="bm-subcopy">
-                    Every session day triggers a clear schedule reminder, today’s exercise focus, and video movement clips so clients execute cleanly without hesitation.
-                  </p>
-                </div>
-                <div class="bm-hud-mock">
-                  <div class="hud-top">
-                    <span class="hud-dot"></span>
-                    <span class="mono-label">SESSION REMINDER &middot; ACTIVE</span>
-                    <span class="mono-label">07:00 AM</span>
-                  </div>
-                  <div class="hud-body">
-                    <strong>Lower Body Strength + Finisher</strong>
-                    <span>4 Exercises &middot; 50 Min &middot; Form Clips Attached</span>
-                  </div>
-                  <div class="hud-bars">
-                    <div class="hud-bar-item"><span>Goblet Squats</span><span>4 &times; 12</span></div>
-                    <div class="hud-bar-item"><span>Romanian Deadlifts</span><span>3 &times; 12</span></div>
-                    <div class="hud-bar-item"><span>Reverse Lunges</span><span>3 &times; 10</span></div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- SCENE 4: GALLERY WHITE — Portal Entry -->
-          <div class="bm-panel bm-light" id="bm-scene-4">
-            <div class="bm-pocket-light bm-center-pocket">
-              <span class="mono-kicker dark">04 / 04 &middot; BEGIN YOUR RECORD</span>
-              <h2 class="bm-headline bm-xl ink" data-split="true" data-anim="up">
-                Every rep tracked. Every client <span class="bm-serif-italic">accountable.</span>
-              </h2>
-              <div class="bm-cta-row">
-                <button class="btn-solid-lg" data-view-target="auth" data-auth-tab="signup">Start Medical Intake &amp; Sign Up</button>
-                <button class="btn-outline-lg" data-view-target="auth" data-auth-tab="login">Client &amp; Coach Sign In</button>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Subtle Scroll & Reel HUD -->
-        <div class="bm-stage-controls">
-          <div class="bm-progress-dots" id="bm-scene-indicators">
-            <span class="dot active" data-scene="0">01</span>
-            <span class="dot" data-scene="1">02</span>
-            <span class="dot" data-scene="2">03</span>
-            <span class="dot" data-scene="3">04</span>
-          </div>
-          <div class="bm-control-btns">
-            <button class="bm-ctrl-btn" id="bm-autoplay-btn" title="Auto-play Bang Motion reel">Autoplay Reel</button>
-            <span class="bm-scroll-hint">SCROLL TO MOVE CAMERA &darr;</span>
-          </div>
-        </div>
-
-        <!-- Hidden ?debug=1 scrub bar (Bang Motion standard) -->
-        <div class="bm-debug-bar hidden" id="bm-debug-bar">
-          <span class="mono-label">BANG MOTION SCRUB</span>
-          <input type="range" id="bm-debug-slider" min="0" max="1000" value="0" />
-          <span class="mono-label" id="bm-debug-time">0.00s</span>
+    <!-- Section 1: Hero -->
+    <section class="hero-stage bm-section" id="bm-hero" aria-label="Introduction">
+      <div class="container hero-inner">
+        <h1 class="hero-headline" id="hero-headline">
+          <span class="hero-line-mask"><span class="hero-line">Strength is quiet.</span></span>
+          <span class="hero-line-mask"><span class="hero-line">Results stay.</span></span>
+        </h1>
+        <p class="hero-subline">
+          Four guided gym sessions a week, daily reminders with workout clips, and personal coaching built around your life.
+        </p>
+        <div class="hero-actions">
+          <button type="button" class="btn-solid-light hero-cta" id="hero-join-btn" data-view-target="auth" data-auth-tab="signup">
+            Start with a free consult
+          </button>
+          <button type="button" class="text-link-light" id="hero-signin-link" data-view-target="auth" data-auth-tab="login">
+            Sign in
+          </button>
         </div>
       </div>
     </section>
 
-    <!-- Portfolio Editorial Section: Daily Quote + Transformation + Method -->
-    <section class="portfolio-editorial" id="portfolio-details">
-      <!-- Daily Motivational Quote Banner -->
-      <div class="quote-monument">
-        <div class="container">
-          <div class="quote-meta">
-            <span class="mono-kicker">DAILY MOTIVATION &middot; AUTO-ROTATES EVERY 24H</span>
-            <span class="mono-kicker" id="daily-quote-date">--</span>
-          </div>
-          <blockquote class="quote-text" id="daily-quote-text">
-            “Discipline is choosing between what you want now and what you want most.”
-          </blockquote>
-          <div class="quote-footer">
-            <span class="quote-author" id="daily-quote-author">— Diksha Verma</span>
-            <button class="btn-outline-sm" id="copy-quote-btn">Copy Today’s Quote</button>
-          </div>
+    <!-- Section 2: Meet Diksha -->
+    <section class="section-band light-band bm-reveal" id="meet-diksha">
+      <div class="container meet-grid">
+        <div class="meet-portrait" aria-label="Coach Diksha Verma portrait placeholder">
+          <!-- TODO: Replace with high-contrast monochrome portrait of Diksha Verma -->
+          <svg viewBox="0 0 280 320" width="280" height="320" class="portrait-svg" role="img" aria-label="Monochrome portrait placeholder for Diksha Verma">
+            <rect x="0" y="0" width="280" height="320" fill="#171717" />
+            <circle cx="140" cy="112" r="46" fill="none" stroke="#ffffff" stroke-width="2" />
+            <path d="M58 296 C58 228 95 192 140 192 C185 192 222 228 222 296" fill="none" stroke="#ffffff" stroke-width="2" />
+            <line x1="24" y1="24" x2="256" y2="24" stroke="#525252" stroke-width="1" />
+            <text x="140" y="302" text-anchor="middle" fill="#a3a3a3" font-size="12" font-family="Plus Jakarta Sans, sans-serif">Diksha Verma · Physical Trainer</text>
+          </svg>
         </div>
-      </div>
-
-      <!-- Featured Transformation & Portfolio Story -->
-      <div class="section-band light-band">
-        <div class="container">
-          <div class="section-header-split">
-            <div>
-              <span class="mono-kicker dark">PORTFOLIO &amp; PROOF</span>
-              <h2 class="editorial-h2">Built for real bodies.<br />Measured in kilograms &amp; consistency.</h2>
-            </div>
-            <p class="editorial-lead">
-              Diksha combines physical gym coaching with a precision digital accountability system: medical screening before day one, four weekly training sessions, exact time reminders with workout video clips, and individual Excel dossiers for every client.
-            </p>
-          </div>
-
-          <div class="bento-portfolio" id="public-showcase-grid">
-            <article class="bento-card dark-card span-2" id="featured-showcase-card">
-              <div class="bento-top">
-                <span class="mono-kicker">CONSENTED CLIENT TRANSFORMATION</span>
-                <span class="mono-badge" id="featured-sample-tag">SAMPLE STORY</span>
-              </div>
-              <h3 id="featured-story-title">Client Stories &amp; Consistency Proof</h3>
-              <p id="featured-story-quote">
-                Real client transformations with explicit public consent appear here once published.
-              </p>
-              <div class="mini-timeline" id="featured-story-metrics"></div>
-            </article>
-
-            <article class="bento-card border-card">
-              <span class="mono-kicker dark">01 &middot; MEDICAL SAFETY</span>
-              <h3>Complete Medical Intake</h3>
-              <p>Every client completes the standardized 25-point Medical History Review Form (BP, medications, stress test, physician info, family history) before training begins.</p>
-            </article>
-
-            <article class="bento-card border-card">
-              <span class="mono-kicker dark">02 &middot; ZERO-MISS REMINDERS</span>
-              <h3>Session + Time + Clips</h3>
-              <p>Clients see whether today is a session day, their exact training hour, today’s exercises, and guided workout clips so no session is ever missed.</p>
-            </article>
-
-            <article class="bento-card border-card">
-              <span class="mono-kicker dark">03 &middot; GAMIFIED HABITS</span>
-              <h3>Badges, Streaks &amp; XP</h3>
-              <p>Daily checklists, weight milestones (-5 kg, -10 kg, -15 kg), and 4/4 weekly session streaks unlock monochrome badges and live progress bars.</p>
-            </article>
-
-            <article class="bento-card dark-card">
-              <span class="mono-kicker">04 &middot; DIKSHA ADMIN</span>
-              <h3>Individual Client Excel</h3>
-              <p>Each client’s medical record, goals, weight history, and checklist export as a dedicated multi-sheet <code>.xlsx</code> workbook for that client alone.</p>
-            </article>
-          </div>
-        </div>
-      </div>
-
-      <!-- Portfolio Footer CTA + Lead Inquiry -->
-      <div class="section-band dark-band">
-        <div class="container">
-          <div class="cta-band-inner">
-            <div>
-              <span class="mono-kicker">READY TO TRAIN WITH DIKSHA</span>
-              <h2 class="editorial-h2 light">Create your personal profile or request a callback.</h2>
-            </div>
-            <div class="cta-band-actions">
-              <button class="btn-solid-light" data-view-target="auth" data-auth-tab="signup">Create Client Profile</button>
-              <button class="btn-outline-light" data-view-target="auth" data-auth-tab="login">Sign In</button>
-            </div>
-          </div>
-
-          <form id="lead-form" class="lead-form-grid">
-            <input type="text" id="lead-name" required placeholder="Your Name" aria-label="Your Name" />
-            <input type="tel" id="lead-phone" required placeholder="Phone / WhatsApp (+91 ...)" aria-label="Phone or WhatsApp" />
-            <div style="display:flex; gap:0.5rem;">
-              <input type="text" id="lead-goal" placeholder="Your goal (e.g. Strength, 4x/week)" aria-label="Fitness goal" style="flex:1;" />
-              <button type="submit" class="btn-solid-light">Request Callback</button>
-            </div>
-          </form>
+        <div class="meet-copy">
+          <span class="section-kicker dark">Meet Diksha</span>
+          <h2 class="editorial-h2">Personal training that meets you where you start.</h2>
+          <p class="editorial-lead">
+            Certified strength &amp; body-recomposition coach based in Pune, working 1-on-1 with busy adults who want sustainable fat loss and real strength.
+          </p>
+          <p class="editorial-lead">
+            Every plan begins with a thoughtful health check so workouts respect your joints, blood pressure, and schedule from week one.
+          </p>
+          <p class="credentials-line">ACE Certified Personal Trainer &middot; Corrective Exercise Specialist &middot; 6+ Years In-Gym Coaching</p>
         </div>
       </div>
     </section>
+
+    <!-- Section 3: How it works -->
+    <section class="section-band dark-band bm-reveal" id="how-it-works">
+      <div class="container">
+        <span class="section-kicker">How it works</span>
+        <h2 class="editorial-h2 light">Three steady steps from day one.</h2>
+        <div class="steps-grid">
+          <article class="step-card">
+            <div class="step-icon" aria-hidden="true">
+              <svg viewBox="0 0 28 28" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.6">
+                <rect x="5" y="3" width="18" height="22" />
+                <line x1="9" y1="10" x2="19" y2="10" />
+                <line x1="9" y1="15" x2="19" y2="15" />
+                <line x1="9" y1="20" x2="14" y2="20" />
+              </svg>
+            </div>
+            <h3>1. Tell us about you</h3>
+            <p>Complete a calm 2-minute health check and pick your goal so Diksha tunes every session around your body.</p>
+          </article>
+
+          <article class="step-card">
+            <div class="step-icon" aria-hidden="true">
+              <svg viewBox="0 0 28 28" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.6">
+                <circle cx="14" cy="14" r="10" />
+                <polyline points="14 8 14 14 18 16" />
+              </svg>
+            </div>
+            <h3>2. Train 4&times; a week with reminders and guided clips</h3>
+            <p>Get gentle reminders before session time along with clear form clips so you always know what to do today.</p>
+          </article>
+
+          <article class="step-card">
+            <div class="step-icon" aria-hidden="true">
+              <svg viewBox="0 0 28 28" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.6">
+                <polyline points="4 20 10 14 15 17 24 8" />
+                <polyline points="18 8 24 8 24 14" />
+              </svg>
+            </div>
+            <h3>3. Track progress and earn badges</h3>
+            <p>Log daily habits, watch your weight trend toward your target, and celebrate every milestone streak along the way.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 4: Results (hidden when no consented or sample stories exist) -->
+    <section class="section-band light-band bm-reveal hidden" id="public-results-section">
+      <div class="container">
+        <span class="section-kicker dark">Client results</span>
+        <h2 class="editorial-h2">Steady progress, shared with permission.</h2>
+        <div class="results-grid" id="public-showcase-grid"></div>
+      </div>
+    </section>
+
+    <!-- Section 5: Final CTA + Quote of the day + WhatsApp + Callback form -->
+    <section class="section-band dark-band bm-reveal" id="consult">
+      <div class="container final-cta-grid">
+        <div class="final-cta-copy">
+          <h2 class="editorial-h2 light">Ready to build a routine that lasts?</h2>
+          <p class="muted-light">Join online in two minutes or send your number for a quick call back.</p>
+          <div class="cta-band-actions">
+            <button type="button" class="btn-solid-light" data-view-target="auth" data-auth-tab="signup">Join now</button>
+            <a href="#consult" class="btn-outline-light" id="whatsapp-cta-btn">Message on WhatsApp</a>
+          </div>
+          <div class="quote-inline-box">
+            <blockquote class="quote-small" id="daily-quote-text">
+              “Discipline is choosing between what you want now and what you want most.”
+            </blockquote>
+            <div class="quote-footer-inline">
+              <span class="quote-author" id="daily-quote-author">— Diksha Verma</span>
+              <span class="hidden" id="daily-quote-date"></span>
+              <button type="button" class="text-link-light" id="copy-quote-btn">Copy quote</button>
+            </div>
+          </div>
+        </div>
+
+        <form id="lead-form" class="callback-card">
+          <h3>Request a callback</h3>
+          <p class="muted-light">Leave your name and phone number. Diksha will message or call you back.</p>
+          <div class="field">
+            <label for="lead-name">Your name</label>
+            <input type="text" id="lead-name" autocomplete="name" required placeholder="e.g. Riya Patel" />
+          </div>
+          <div class="field">
+            <label for="lead-phone">Phone / WhatsApp</label>
+            <input type="tel" id="lead-phone" inputmode="tel" autocomplete="tel" required placeholder="+91 98..." />
+          </div>
+          <button type="submit" class="btn-solid-light full-width">Request callback</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- Sticky Mobile Bottom Bar (Join + WhatsApp, hides on scroll down / shows on scroll up) -->
+    <div class="mobile-sticky-cta" id="mobile-sticky-cta">
+      <button type="button" class="btn-solid-light msc-join" data-view-target="auth" data-auth-tab="signup">Join</button>
+      <a href="#consult" class="btn-outline-light msc-wa" id="mobile-sticky-wa" aria-label="Message Diksha on WhatsApp">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+          <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
+        </svg>
+        <span>WhatsApp</span>
+      </a>
+    </div>
   </main>
 
-  <!-- ==================== VIEW 2: AUTH & MEDICAL HISTORY SIGNUP ==================== -->
+  <!-- ==================== VIEW 2: AUTH & SIGNUP ==================== -->
   <main id="view-auth" class="view hidden">
     <section class="auth-shell container">
       <div class="auth-header">
-        <span class="mono-kicker dark">CLIENT &amp; COACH ACCESS</span>
-        <h1 class="editorial-h2">Your Monochrome Training Ledger</h1>
         <div class="auth-tabs" role="tablist">
-          <button class="tab-btn active" id="tab-login-btn" data-auth-tab="login">Sign In</button>
-          <button class="tab-btn" id="tab-signup-btn" data-auth-tab="signup">New Client Sign Up (Medical Review Form)</button>
+          <button type="button" class="tab-btn active" id="tab-login-btn" data-auth-tab="login">Sign in</button>
+          <button type="button" class="tab-btn" id="tab-signup-btn" data-auth-tab="signup">Join</button>
         </div>
       </div>
 
-      <!-- LOGIN PANEL -->
+      <!-- LOGIN PANEL (Focused form only) -->
       <div id="panel-login" class="auth-panel">
-        <div class="login-grid">
+        <div class="login-solo-wrap">
           <form id="login-form" class="card-panel">
-            <h3>Sign In to Dashboard</h3>
-            <p class="muted-text">Access your personal training dashboard, workout clips, or Diksha’s Admin Console.</p>
+            <h1 class="auth-form-title">Sign in</h1>
             <div class="field">
-              <label for="login-email">Email Address</label>
-              <input type="email" id="login-email" required placeholder="you@example.com" />
+              <label for="login-email">Email</label>
+              <input type="email" id="login-email" autocomplete="email" inputmode="email" required placeholder="you@example.com" />
             </div>
             <div class="field">
               <label for="login-password">Password</label>
-              <input type="password" id="login-password" required placeholder="••••••••" />
+              <div class="pw-input-wrap">
+                <input type="password" id="login-password" autocomplete="current-password" required placeholder="Enter your password" />
+                <button type="button" class="pw-toggle-btn" id="login-pw-toggle" aria-label="Show password">Show</button>
+              </div>
             </div>
-            <button type="submit" class="btn-solid-lg full-width">Sign In</button>
+            <button type="submit" class="btn-solid-lg full-width">Sign in</button>
+            <div class="login-links-row">
+              <button type="button" class="text-link-dark" id="open-forgot-pw-btn">Forgot password?</button>
+              <button type="button" class="text-link-dark" data-auth-tab="signup">New here? Join</button>
+            </div>
+            <p class="privacy-footnote">Your health data is private.</p>
           </form>
 
-          <div class="card-panel dark-card">
-            <span class="mono-kicker">ACCOUNT SECURITY</span>
-            <h3>Private Health Ledger</h3>
-            <p class="muted-light">
-              Sessions are stored in encrypted HttpOnly cookies with rate-limited login protection and AES-256-GCM encrypted medical records.
-            </p>
-            <p class="muted-light">
-              New clients start by completing the Medical History Review Form and explicit privacy consent.
-            </p>
-            <button type="button" class="btn-solid-light" data-auth-tab="signup" style="margin-top: 1rem;">
-              Create New Client Profile
-            </button>
-          </div>
+          <form id="forgot-pw-form" class="card-panel hidden" style="margin-top:1rem;">
+            <h3>Reset your password</h3>
+            <div class="field">
+              <label for="forgot-email">Account email</label>
+              <input type="email" id="forgot-email" autocomplete="email" required placeholder="you@example.com" />
+            </div>
+            <div style="display:flex; gap:0.6rem; flex-wrap:wrap;">
+              <button type="submit" class="btn-solid-lg">Send reset link</button>
+              <button type="button" class="btn-outline-lg" id="cancel-forgot-pw-btn">Cancel</button>
+            </div>
+          </form>
         </div>
       </div>
 
-      <!-- SIGNUP + FULL MEDICAL HISTORY REVIEW FORM -->
+      <!-- SIGNUP STEP 1 OF 5 (Lightweight account creation; steps 2–5 live inside app with autosave) -->
       <div id="panel-signup" class="auth-panel hidden">
-        <form id="signup-form" class="medical-form-card">
-          <div class="med-banner">
-            <div>
-              <span class="mono-kicker">CLIENT ONBOARDING DOSSIER</span>
-              <h2>MEDICAL HISTORY REVIEW FORM &amp; GOAL PROFILE</h2>
-              <p>Complete every section accurately. This record is stored securely for Diksha and formatted into your individual Excel profile.</p>
+        <div class="login-solo-wrap">
+          <form id="signup-form" class="card-panel" novalidate>
+            <div class="onboard-step-head">
+              <span class="section-kicker dark">Step 1 of 5</span>
+              <span class="mono-label dark">Create account</span>
             </div>
-            <span class="mono-badge dark-outline">25+ CLINICAL FIELDS</span>
-          </div>
-
-          <!-- Section A: Account & Personal Fitness Goals -->
-          <fieldset class="form-section">
-            <legend>01 &middot; Account Credentials &amp; Personal Training Goals</legend>
-            <div class="form-grid-3">
-              <div class="field">
-                <label for="su-email">Email Address *</label>
-                <input type="email" id="su-email" name="email" required placeholder="client@example.com" />
-              </div>
-              <div class="field">
-                <label for="su-password">Create Password (Min 10 chars) *</label>
-                <input type="password" id="su-password" name="password" required minlength="10" placeholder="Min 10 characters" />
-              </div>
-              <div class="field">
-                <label for="su-primary-goal">Primary Fitness Goal *</label>
-                <select id="su-primary-goal" name="primaryGoal">
-                  <option value="Fat Loss & Lean Tone">Fat Loss &amp; Lean Tone</option>
-                  <option value="Strength & Muscle Building">Strength &amp; Muscle Building</option>
-                  <option value="Body Recomposition">Body Recomposition</option>
-                  <option value="Stamina & Athletic Conditioning">Stamina &amp; Athletic Conditioning</option>
-                  <option value="Posture, Mobility & Core">Posture, Mobility &amp; Core</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="su-start-weight">Starting Weight (kg) *</label>
-                <input type="number" step="0.1" id="su-start-weight" name="startingWeight" required placeholder="e.g. 85" />
-              </div>
-              <div class="field">
-                <label for="su-target-weight">Target Weight (kg) *</label>
-                <input type="number" step="0.1" id="su-target-weight" name="targetWeight" required placeholder="e.g. 65" />
-              </div>
-              <div class="field">
-                <label for="su-weekly-sessions">Weekly Sessions Target</label>
-                <select id="su-weekly-sessions" name="weeklySessionsTarget">
-                  <option value="4" selected>4 Sessions / Week (Recommended)</option>
-                  <option value="3">3 Sessions / Week</option>
-                  <option value="5">5 Sessions / Week</option>
-                  <option value="6">6 Sessions / Week</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="su-preferred-time">Preferred Session Time (for Reminders)</label>
-                <select id="su-preferred-time" name="preferredTime">
-                  <option value="06:00 AM">06:00 AM</option>
-                  <option value="07:00 AM" selected>07:00 AM</option>
-                  <option value="08:30 AM">08:30 AM</option>
-                  <option value="05:30 PM">05:30 PM</option>
-                  <option value="06:30 PM">06:30 PM</option>
-                  <option value="07:30 PM">07:30 PM</option>
-                </select>
-              </div>
-              <div class="field span-2">
-                <label for="su-notes">Personal Notes / Lifestyle Preferences</label>
-                <input type="text" id="su-notes" name="notes" placeholder="e.g., Knee stiffness on deep squats, vegetarian protein focus..." />
-              </div>
+            <div class="mono-progress-bar small-mb">
+              <div class="mono-progress-fill" style="width:20%"></div>
             </div>
-          </fieldset>
+            <h1 class="auth-form-title">Create your account</h1>
+            <p class="muted-text" style="margin-top:-0.5rem; margin-bottom:1.25rem;">Takes 30 seconds. Finish your goals &amp; 2-min health check inside the app.</p>
 
-          <!-- Section B: Medical History Review Form — Personal, Emergency, Physician -->
-          <fieldset class="form-section">
-            <legend>02 &middot; Medical History Review — Identity, Emergency &amp; Physician</legend>
-            <div class="form-grid-4">
-              <div class="field span-2">
-                <label for="med-name">Name *</label>
-                <input type="text" id="med-name" name="name" required placeholder="Full Legal Name" />
-              </div>
-              <div class="field">
-                <label for="med-date">Date</label>
-                <input type="date" id="med-date" name="date" />
-              </div>
-              <div class="field">
-                <label for="med-telephone">Telephone *</label>
-                <input type="tel" id="med-telephone" name="telephone" required placeholder="+91 98XXX XXXXX" />
-              </div>
-
-              <div class="field">
-                <label for="med-dob">Date of Birth *</label>
-                <input type="date" id="med-dob" name="dob" required />
-              </div>
-              <div class="field">
-                <label for="med-age">Age</label>
-                <input type="number" id="med-age" name="age" placeholder="Auto / yrs" />
-              </div>
-              <div class="field">
-                <label for="med-height">Height *</label>
-                <input type="text" id="med-height" name="height" required placeholder="e.g. 164 cm" />
-              </div>
-              <div class="field">
-                <label for="med-weight">Weight (Current) *</label>
-                <input type="text" id="med-weight" name="weight" required placeholder="e.g. 85 kg" />
-              </div>
-
-              <div class="field span-2">
-                <label for="med-emergency-contact">In Case of Emergency Contact *</label>
-                <input type="text" id="med-emergency-contact" name="emergencyContact" required placeholder="Emergency Contact Full Name" />
-              </div>
-              <div class="field span-2">
-                <label for="med-relationship">Relationship *</label>
-                <input type="text" id="med-relationship" name="relationship" required placeholder="e.g. Spouse, Parent, Sibling" />
-              </div>
-
-              <div class="field span-3">
-                <label for="med-address">Address *</label>
-                <input type="text" id="med-address" name="address" required placeholder="Residential Address" />
-              </div>
-              <div class="field">
-                <label for="med-phone">Phone (Emergency) *</label>
-                <input type="tel" id="med-phone" name="phone" required placeholder="+91 ..." />
-              </div>
-
-              <div class="field span-2">
-                <label for="med-physician">Physician</label>
-                <input type="text" id="med-physician" name="physician" placeholder="Dr. Name" />
-              </div>
-              <div class="field span-2">
-                <label for="med-specialty">Specialty</label>
-                <input type="text" id="med-specialty" name="specialty" placeholder="e.g. General Medicine" />
-              </div>
-
-              <div class="field span-3">
-                <label for="med-physician-address">Physician Address</label>
-                <input type="text" id="med-physician-address" name="physicianAddress" placeholder="Clinic / Hospital Address" />
-              </div>
-              <div class="field">
-                <label for="med-physician-phone">Physician Phone</label>
-                <input type="tel" id="med-physician-phone" name="physicianPhone" placeholder="+91 ..." />
-              </div>
+            <div class="field">
+              <label for="su-name">Your name</label>
+              <input type="text" id="su-name" name="name" autocomplete="name" required placeholder="e.g. Ananya Sharma" />
             </div>
-          </fieldset>
-
-          <!-- Section C: Medical Review Questions (exact match to uploaded form) -->
-          <fieldset class="form-section">
-            <legend>03 &middot; Medical History Questionnaire</legend>
-            <div class="med-questions-list">
-              <div class="med-q-row">
-                <div class="med-q-text">Are you currently under a doctor’s care?</div>
-                <div class="med-q-opts">
-                  <label><input type="radio" name="underDoctorsCare" value="Yes" /> Yes</label>
-                  <label><input type="radio" name="underDoctorsCare" value="No" checked /> No</label>
-                </div>
-                <input type="text" class="med-q-explain" name="underDoctorsCareExplain" placeholder="If yes, explain..." />
-              </div>
-
-              <div class="med-q-row">
-                <div class="med-q-text">When was the last time you had a physical examination?</div>
-                <input type="text" class="med-q-explain span-right" name="lastPhysicalExam" placeholder="e.g. June 2026 or 6 months ago" />
-              </div>
-
-              <div class="med-q-row">
-                <div class="med-q-text">Have you ever had an exercise stress test?</div>
-                <div class="med-q-opts">
-                  <label><input type="radio" name="exerciseStressTest" value="Yes" /> Yes</label>
-                  <label><input type="radio" name="exerciseStressTest" value="No" checked /> No</label>
-                  <label><input type="radio" name="exerciseStressTest" value="Don't Know" /> Don’t Know</label>
-                </div>
-                <div class="med-q-sub">
-                  <span>If yes, were the results:</span>
-                  <label><input type="radio" name="stressTestResult" value="" checked /> N/A</label>
-                  <label><input type="radio" name="stressTestResult" value="Normal" /> Normal</label>
-                  <label><input type="radio" name="stressTestResult" value="Abnormal" /> Abnormal</label>
-                </div>
-              </div>
-
-              <div class="med-q-row">
-                <div class="med-q-text">Do you take any medications on a regular basis?</div>
-                <div class="med-q-opts">
-                  <label><input type="radio" name="regularMedications" value="Yes" /> Yes</label>
-                  <label><input type="radio" name="regularMedications" value="No" checked /> No</label>
-                </div>
-                <input type="text" class="med-q-explain" name="regularMedicationsList" placeholder="If yes, please list medications and reasons for taking..." />
-              </div>
-
-              <div class="med-q-row">
-                <div class="med-q-text">Have you been recently hospitalized?</div>
-                <div class="med-q-opts">
-                  <label><input type="radio" name="recentlyHospitalized" value="Yes" /> Yes</label>
-                  <label><input type="radio" name="recentlyHospitalized" value="No" checked /> No</label>
-                </div>
-                <input type="text" class="med-q-explain" name="recentlyHospitalizedExplain" placeholder="If yes, explain..." />
-              </div>
-
-              <!-- Binary Lifestyle & Screening Grid -->
-              <div class="med-yn-grid">
-                <div class="med-yn-item">
-                  <span>Do you smoke?</span>
-                  <div>
-                    <label><input type="radio" name="smoke" value="Yes" /> Yes</label>
-                    <label><input type="radio" name="smoke" value="No" checked /> No</label>
-                  </div>
-                </div>
-                <div class="med-yn-item">
-                  <span>Are you pregnant?</span>
-                  <div>
-                    <label><input type="radio" name="pregnant" value="Yes" /> Yes</label>
-                    <label><input type="radio" name="pregnant" value="No" checked /> No</label>
-                  </div>
-                </div>
-                <div class="med-yn-item">
-                  <span>Do you drink alcohol more than three times/week?</span>
-                  <div>
-                    <label><input type="radio" name="alcoholOver3PerWeek" value="Yes" /> Yes</label>
-                    <label><input type="radio" name="alcoholOver3PerWeek" value="No" checked /> No</label>
-                  </div>
-                </div>
-                <div class="med-yn-item">
-                  <span>Is your stress level high?</span>
-                  <div>
-                    <label><input type="radio" name="highStressLevel" value="Yes" /> Yes</label>
-                    <label><input type="radio" name="highStressLevel" value="No" checked /> No</label>
-                  </div>
-                </div>
-                <div class="med-yn-item">
-                  <span>Are you moderately active on most days of the week?</span>
-                  <div>
-                    <label><input type="radio" name="moderatelyActive" value="Yes" checked /> Yes</label>
-                    <label><input type="radio" name="moderatelyActive" value="No" /> No</label>
-                  </div>
-                </div>
-              </div>
-
-              <div class="med-subhead">Do you have:</div>
-              <div class="med-yn-grid">
-                <div class="med-yn-item">
-                  <span>High blood pressure?</span>
-                  <div>
-                    <label><input type="radio" name="highBloodPressure" value="Yes" /> Yes</label>
-                    <label><input type="radio" name="highBloodPressure" value="No" checked /> No</label>
-                  </div>
-                </div>
-                <div class="med-yn-item">
-                  <span>High cholesterol?</span>
-                  <div>
-                    <label><input type="radio" name="highCholesterol" value="Yes" /> Yes</label>
-                    <label><input type="radio" name="highCholesterol" value="No" checked /> No</label>
-                  </div>
-                </div>
-                <div class="med-yn-item">
-                  <span>Diabetes?</span>
-                  <div>
-                    <label><input type="radio" name="diabetes" value="Yes" /> Yes</label>
-                    <label><input type="radio" name="diabetes" value="No" checked /> No</label>
-                  </div>
-                </div>
-              </div>
-
-              <div class="med-subhead">Have parents or siblings who, prior to age 55 had:</div>
-              <div class="med-yn-grid">
-                <div class="med-yn-item">
-                  <span>Any cardiac / chronic condition prior to age 55?</span>
-                  <div>
-                    <label><input type="radio" name="familyHistoryPrior55" value="Yes" /> Yes</label>
-                    <label><input type="radio" name="familyHistoryPrior55" value="No" checked /> No</label>
-                  </div>
-                </div>
-                <div class="med-yn-item">
-                  <span>A heart attack?</span>
-                  <div>
-                    <label><input type="radio" name="familyHeartAttack" value="Yes" /> Yes</label>
-                    <label><input type="radio" name="familyHeartAttack" value="No" checked /> No</label>
-                  </div>
-                </div>
-                <div class="med-yn-item">
-                  <span>A stroke?</span>
-                  <div>
-                    <label><input type="radio" name="familyStroke" value="Yes" /> Yes</label>
-                    <label><input type="radio" name="familyStroke" value="No" checked /> No</label>
-                  </div>
-                </div>
-                <div class="med-yn-item">
-                  <span>High blood pressure?</span>
-                  <div>
-                    <label><input type="radio" name="familyHighBP" value="Yes" /> Yes</label>
-                    <label><input type="radio" name="familyHighBP" value="No" checked /> No</label>
-                  </div>
-                </div>
-              </div>
+            <div class="field">
+              <label for="su-email">Email</label>
+              <input type="email" id="su-email" name="email" inputmode="email" autocomplete="email" required placeholder="you@example.com" />
             </div>
-          </fieldset>
+            <div class="field">
+              <label for="su-password">Create password</label>
+              <div class="pw-input-wrap">
+                <input type="password" id="su-password" name="password" autocomplete="new-password" required minlength="10" placeholder="At least 10 characters" />
+                <button type="button" class="pw-toggle-btn" id="su-pw-toggle" aria-label="Show password">Show</button>
+              </div>
+              <small class="pw-strength-hint" id="su-pw-strength">Use at least 10 characters.</small>
+            </div>
 
-          <!-- Explicit Health-Data Consent (DPDP Act 2023) -->
-          <div class="consent-box">
-            <span class="mono-kicker dark">HEALTH DATA PRIVACY &amp; EXPLICIT CONSENT</span>
-            <label class="consent-check">
-              <input type="checkbox" id="su-consent-accepted" name="consentAccepted" required />
-              <span>
-                I consent to Diksha Studio collecting my personal, fitness, and medical history details for training safety and progress tracking. Only Diksha and I can access this record, and I can download or permanently delete my account at any time. *
-              </span>
-            </label>
-            <label class="consent-check">
-              <input type="checkbox" id="su-consent-public" name="consentPublic" />
-              <span>
-                Optional: Allow anonymized or approved milestones to be considered for Diksha’s public portfolio (you can revoke this anytime).
-              </span>
-            </label>
-          </div>
-
-          <div class="signup-submit-bar">
-            <p class="muted-text">Submitting creates your private client portal and securely stores your record for Diksha’s coaching review.</p>
-            <button type="submit" class="btn-solid-lg">Create Profile &amp; Open My Dashboard</button>
-          </div>
-        </form>
+            <p class="inline-form-error hidden" id="su-inline-error" role="alert"></p>
+            <button type="submit" class="btn-solid-lg full-width">Create account</button>
+            <div class="login-links-row" style="justify-content:center;">
+              <button type="button" class="text-link-dark" data-auth-tab="login">Already have an account? Sign in</button>
+            </div>
+          </form>
+        </div>
       </div>
     </section>
   </main>
@@ -681,25 +315,13 @@
   <!-- ==================== VIEW 3: CLIENT PERSONAL DASHBOARD (5 CALM TABS) ==================== -->
   <main id="view-client" class="view hidden">
     <section class="dashboard-shell container client-app-shell">
-      <!-- Calm Header (Fewer labels, larger numbers) -->
-      <header class="client-header">
-        <div>
-          <span class="client-date" id="cd-date-badge">Today</span>
-          <h1 class="client-greeting" id="cd-welcome">Welcome back</h1>
-          <p class="client-subline" id="cd-goal-summary">Goal: --</p>
-        </div>
-        <div class="client-top-numbers">
-          <div class="big-stat">
-            <strong id="cd-streak-kpi">0 Days</strong>
-            <span>Streak</span>
-          </div>
-          <div class="big-stat">
-            <strong id="cd-weekly-kpi">0 / 4</strong>
-            <span>This Week</span>
-          </div>
-          <div class="big-stat">
-            <strong id="cd-weight-kpi">--</strong>
-            <span id="cd-weight-lost">Goal</span>
+      <!-- Compact Client Header: First Name + Streak Chip Only -->
+      <header class="client-header compact-client-header">
+        <div class="compact-welcome-row">
+          <h1 class="client-greeting" id="cd-welcome">Welcome</h1>
+          <div class="streak-chip-pill">
+            <strong id="cd-streak-kpi">0d</strong>
+            <span>streak</span>
           </div>
         </div>
       </header>
@@ -709,8 +331,8 @@
         <button type="button" class="ctab-btn active" data-client-tab="today">Today</button>
         <button type="button" class="ctab-btn" data-client-tab="progress">Progress</button>
         <button type="button" class="ctab-btn" data-client-tab="trophies">Trophies</button>
-        <button type="button" class="ctab-btn" data-client-tab="leaderboard">Leaderboard</button>
-        <button type="button" class="ctab-btn" data-client-tab="profile">Profile &amp; Settings</button>
+        <button type="button" class="ctab-btn" data-client-tab="leaderboard">Ranks</button>
+        <button type="button" class="ctab-btn" data-client-tab="profile">Me</button>
       </nav>
 
       <!-- Neutral Clearance Notice (only when needs_clearance is true) -->
@@ -721,8 +343,13 @@
 
       <!-- TAB 1: TODAY -->
       <div class="client-pane" id="client-pane-today">
-        <div class="quote-calm-card">
-          <p class="mini-quote" id="cd-daily-quote">“--”</p>
+        <!-- Progressive Onboarding Resume Banner (hidden once complete) -->
+        <div class="card-panel finish-hc-card hidden" id="cd-finish-healthcheck-card">
+          <div>
+            <strong>Finish your health check (&approx;2 min)</strong>
+            <p class="muted-text" id="cd-finish-hc-sub" style="margin:0.25rem 0 0;">Step 2 of 5 &middot; Progress autosaves as you go.</p>
+          </div>
+          <button type="button" class="btn-solid-lg" id="btn-open-onboarding">Continue</button>
         </div>
 
         <section class="session-hub card-panel dark-card" id="cd-session-hub">
@@ -788,6 +415,11 @@
             <div class="mono-progress-fill" id="cd-checklist-fill" style="width: 0%"></div>
           </div>
           <ul class="checklist-items" id="cd-checklist-list"></ul>
+          <button type="button" class="btn-outline-lg full-width hidden" id="btn-checklist-see-all" style="margin-top:0.75rem;">See all</button>
+        </div>
+
+        <div class="quote-calm-card">
+          <p class="mini-quote" id="cd-daily-quote">“--”</p>
         </div>
       </div>
 
@@ -795,7 +427,10 @@
       <div class="client-pane hidden" id="client-pane-progress">
         <div class="card-panel progress-card" style="margin-bottom:1.25rem;">
           <div class="progress-head">
-            <h3 style="margin:0;">Goal Progress</h3>
+            <div>
+              <h3 style="margin:0;">Goal Progress</h3>
+              <p class="muted-text" style="margin:0.2rem 0 0;" id="cd-progress-meta">This week: <strong id="cd-weekly-kpi">0 / 4</strong> &middot; <span id="cd-weight-lost">--</span></p>
+            </div>
             <strong style="font-size:1.5rem;" id="cd-goal-pct">0%</strong>
           </div>
           <div class="mono-progress-bar">
@@ -811,16 +446,20 @@
         <div class="dash-main-grid">
           <div class="card-panel">
             <div class="panel-head">
-              <h3>Measurements &amp; Trend</h3>
+              <h3>Weight Trend</h3>
               <form id="weight-log-form" class="inline-weight-form">
-                <input type="number" step="0.1" id="new-weight-input" placeholder="kg" aria-label="Weight in kg" required />
+                <input type="number" step="0.1" inputmode="decimal" id="new-weight-input" placeholder="kg" aria-label="Weight in kg" required />
                 <input type="text" id="new-weight-note" placeholder="Note (optional)" aria-label="Measurement note" />
                 <button type="submit" class="btn-solid-sm">Log Measurement</button>
               </form>
             </div>
             <div class="chart-wrap">
-              <canvas id="cd-weight-chart" aria-label="Client weight progress chart compared to target weight"></canvas>
+              <div id="cd-weight-chart" class="svg-chart-host"></div>
             </div>
+            <details class="meas-details" style="margin-top:0.9rem;">
+              <summary class="meas-details-summary">Details &amp; weight history</summary>
+              <div id="cd-meas-details-list" class="meas-details-list"></div>
+            </details>
           </div>
 
           <div class="card-panel">
@@ -832,6 +471,8 @@
             <div class="streak-heatmap" id="cd-streak-heatmap" aria-label="42-day consistency streak calendar"></div>
           </div>
         </div>
+
+        <button type="button" class="fab-log-today" id="log-today-fab">+ Log today</button>
       </div>
 
       <!-- TAB 3: TROPHIES -->
@@ -842,7 +483,7 @@
               <h3 style="margin:0;" id="cd-xp-kpi">Level 1 · Starter</h3>
               <p class="muted-text" style="margin:0.25rem 0 0;" id="cd-next-time">Consistency builds every tier.</p>
             </div>
-            <button type="button" class="btn-solid-sm" id="btn-open-trophy-room">Full Trophy Room (<span id="cd-badges-count">0/48</span>)</button>
+            <button type="button" class="btn-solid-sm" id="btn-open-trophy-room">All badges (<span id="cd-badges-count">0/48</span>)</button>
           </div>
           <div class="mono-progress-bar" style="margin-top:0.85rem;">
             <div class="mono-progress-fill" id="cd-xp-bar-fill" style="width: 0%"></div>
@@ -850,20 +491,37 @@
         </div>
 
         <div class="card-panel">
-          <div class="panel-head">
-            <h3>Recent Unlocks</h3>
+          <div class="panel-head" style="margin-bottom:0.65rem;">
+            <h3 id="cd-trophies-heading">Recent Unlocks</h3>
+          </div>
+          <div class="trophy-filters-row" id="cd-inline-trophy-filters">
+            <button type="button" class="chip-btn active" data-inline-tf="recent">Recent unlocks</button>
+            <button type="button" class="chip-btn" data-inline-tf="earned">Earned</button>
+            <button type="button" class="chip-btn" data-inline-tf="progress">In progress</button>
+            <button type="button" class="chip-btn" data-inline-tf="locked">Locked</button>
           </div>
           <div class="badges-grid" id="cd-badges-grid"></div>
         </div>
       </div>
 
-      <!-- TAB 4: LEADERBOARD & CHALLENGES -->
+      <!-- TAB 4: RANKS & CHALLENGES (Segmented one-thing-per-screen) -->
       <div class="client-pane hidden" id="client-pane-leaderboard">
-        <div class="dash-main-grid" id="cd-community-grid">
-          <div class="card-panel">
+        <div class="seg-control" role="tablist" aria-label="Ranks sections">
+          <button type="button" class="seg-btn active" id="ranks-seg-board" data-ranks-seg="board">Rankings</button>
+          <button type="button" class="seg-btn" id="ranks-seg-challenges" data-ranks-seg="challenges">Challenges</button>
+        </div>
+
+        <div id="ranks-pane-board">
+          <div class="card-panel hidden" id="cd-lb-optin-prompt" style="margin-bottom:1rem;">
+            <h3>Join weekly consistency rankings</h3>
+            <p class="muted-text">Rankings compare consistency only (never weights or personal details) using a nickname you choose.</p>
+            <button type="button" class="btn-solid-lg" id="btn-join-leaderboard-now">Opt in cleanly</button>
+          </div>
+
+          <div class="card-panel" id="cd-lb-board-card">
             <div class="panel-head">
               <div>
-                <h3>Consistency Leaderboard</h3>
+                <h3>Consistency Rankings</h3>
               </div>
               <span class="mono-badge dark-outline" id="cd-league-pill">Starter League</span>
             </div>
@@ -875,7 +533,7 @@
                 <button type="button" class="tab-btn" data-lb-board="all_xp">All-Time XP</button>
                 <button type="button" class="tab-btn" data-lb-board="streak">Streak</button>
               </div>
-              <select id="cd-lb-league-filter" aria-label="Filter league" style="border:1px solid #000; padding:0.4rem;">
+              <select id="cd-lb-league-filter" aria-label="Filter league" style="border:1px solid #000; padding:0.45rem;">
                 <option value="all">All Leagues</option>
                 <option value="Starter">Starter</option>
                 <option value="Regular">Regular</option>
@@ -883,6 +541,7 @@
               </select>
             </div>
 
+            <div class="lb-podium hidden" id="cd-lb-podium"></div>
             <p class="mono-label dark" id="cd-lb-summary" style="margin:0.75rem 0;"></p>
             <div class="table-scroll">
               <table class="roster-table">
@@ -893,7 +552,9 @@
               </table>
             </div>
           </div>
+        </div>
 
+        <div id="ranks-pane-challenges" class="hidden">
           <div class="card-panel">
             <div class="panel-head">
               <h3>Weekly &amp; Squad Challenges</h3>
@@ -903,12 +564,27 @@
         </div>
       </div>
 
-      <!-- TAB 5: PROFILE & SETTINGS -->
+      <!-- TAB 5: ME (Profile, Reminders, Privacy, Data Rights & Danger Zone) -->
       <div class="client-pane hidden" id="client-pane-profile">
         <div class="dash-main-grid">
           <div class="card-panel">
             <div class="panel-head">
-              <h3>Privacy &amp; Leaderboard Controls</h3>
+              <h3>Profile &amp; Reminders</h3>
+            </div>
+            <div id="cd-medical-summary" class="med-summary-grid" style="margin-bottom:1rem;"></div>
+            <div class="dpdp-actions" style="border-top:0; padding-top:0; margin-top:0;">
+              <button type="button" class="btn-solid-sm" id="me-open-reminders-btn">Reminder Settings</button>
+              <a href="#" id="cd-wa-link" class="btn-outline-lg hidden" target="_blank" rel="noopener noreferrer">Message Diksha</a>
+            </div>
+            <div id="cd-pwa-install-banner" class="pwa-banner hidden">
+              <span>Install Diksha Studio for offline clips and lock-screen reminders.</span>
+              <button type="button" class="btn-solid-sm" id="btn-install-pwa">Install App</button>
+            </div>
+          </div>
+
+          <div class="card-panel">
+            <div class="panel-head">
+              <h3>Privacy &amp; Data Rights</h3>
             </div>
             <label class="consent-check" style="margin-bottom:0.85rem;">
               <input type="checkbox" id="cd-hide-weights-toggle" />
@@ -925,21 +601,9 @@
                 <button type="button" class="btn-outline-lg" id="cd-lb-leave" style="padding:0.45rem 0.75rem;">Leave Leaderboard</button>
               </div>
             </div>
-            <div id="cd-pwa-install-banner" class="pwa-banner hidden">
-              <span>Install Diksha Studio for offline clips and lock-screen session reminders.</span>
-              <button type="button" class="btn-solid-sm" id="btn-install-pwa">Install App</button>
-            </div>
-          </div>
-
-          <div class="card-panel">
-            <div class="panel-head">
-              <h3>Medical Profile &amp; Data Rights</h3>
-            </div>
-            <div id="cd-medical-summary" class="med-summary-grid"></div>
             <div class="dpdp-actions">
-              <a href="#" id="cd-wa-link" class="btn-outline-lg hidden" target="_blank" rel="noopener noreferrer">Message Diksha</a>
-              <button class="btn-outline-lg" id="cd-download-my-data">Download My Data (JSON)</button>
-              <button class="btn-solid-lg" id="cd-delete-my-account">Delete My Account</button>
+              <button type="button" class="btn-outline-lg" id="cd-download-my-data">Download My Data (JSON)</button>
+              <button type="button" class="btn-solid-lg" id="cd-delete-my-account">Delete My Account</button>
             </div>
           </div>
         </div>
@@ -952,7 +616,7 @@
       <button type="button" class="mbt-btn" data-client-tab="progress">Progress</button>
       <button type="button" class="mbt-btn" data-client-tab="trophies">Trophies</button>
       <button type="button" class="mbt-btn" data-client-tab="leaderboard">Ranks</button>
-      <button type="button" class="mbt-btn" data-client-tab="profile">Profile</button>
+      <button type="button" class="mbt-btn" data-client-tab="profile">Me</button>
     </nav>
   </main>
 
@@ -1011,7 +675,7 @@
             <button type="button" class="btn-solid-sm" id="ad-export-selected-zip">Export selected (.zip)</button>
           </div>
         </div>
-        <div class="table-scroll">
+        <div class="table-scroll desktop-only-table">
           <table class="roster-table">
             <thead>
               <tr>
@@ -1027,6 +691,7 @@
             <tbody id="ad-roster-tbody"></tbody>
           </table>
         </div>
+        <div id="ad-mobile-cards" class="admin-mobile-cards"></div>
       </div>
 
       <!-- Admin Consistency Rankings & Client of the Week -->
@@ -1072,7 +737,7 @@
           <div class="dash-main-grid">
             <div>
               <div class="chart-wrap">
-                <canvas id="ad-client-chart" aria-label="Selected client weight history chart"></canvas>
+                <div id="ad-client-chart" class="svg-chart-host"></div>
               </div>
             </div>
             <div class="inspector-side-info">
@@ -1227,6 +892,136 @@
     </div>
   </div>
 
+  <!-- Progressive Onboarding Wizard Sheet (Steps 2 to 5) -->
+  <div class="modal-backdrop hidden" id="onboarding-wizard-modal" role="dialog" aria-modal="true" aria-labelledby="ob-title">
+    <div class="modal-card light-modal onboard-modal">
+      <div class="modal-head">
+        <div>
+          <span class="section-kicker dark" id="ob-step-label">Step 2 of 5</span>
+          <h3 id="ob-title" style="margin-top:0.15rem;">Your goal</h3>
+        </div>
+        <button type="button" class="icon-close dark-close" id="close-onboarding-modal" aria-label="Save and finish later">&times;</button>
+      </div>
+      <div class="mono-progress-bar small-mb">
+        <div class="mono-progress-fill" id="ob-progress-fill" style="width:40%"></div>
+      </div>
+
+      <!-- STEP 2: GOAL -->
+      <div class="ob-pane" id="ob-step-2">
+        <div class="goal-cards-grid" id="ob-goal-cards">
+          <button type="button" class="goal-choice-card" data-goal="Fat Loss & Lean Tone">Fat loss &amp; lean tone</button>
+          <button type="button" class="goal-choice-card" data-goal="Strength & Muscle Building">Strength &amp; muscle</button>
+          <button type="button" class="goal-choice-card" data-goal="Body Recomposition">Body recomposition</button>
+          <button type="button" class="goal-choice-card" data-goal="Stamina & Athletic Conditioning">Stamina &amp; energy</button>
+          <button type="button" class="goal-choice-card" data-goal="Posture, Mobility & Core">Posture &amp; mobility</button>
+        </div>
+        <div class="form-grid-2" style="margin-top:1rem;">
+          <div class="field">
+            <label for="ob-start-weight">Starting weight (kg)</label>
+            <input type="number" step="0.1" inputmode="decimal" id="ob-start-weight" min="25" max="300" placeholder="e.g. 78" />
+          </div>
+          <div class="field">
+            <label for="ob-target-weight">Target weight (kg)</label>
+            <input type="number" step="0.1" inputmode="decimal" id="ob-target-weight" min="25" max="300" placeholder="e.g. 68" />
+          </div>
+        </div>
+        <p class="inline-form-error hidden" id="ob-err-2" role="alert"></p>
+        <div class="ob-nav-row">
+          <button type="button" class="btn-outline-lg" id="ob-later-2">Finish later</button>
+          <button type="button" class="btn-solid-lg" id="ob-next-2">Next: About you</button>
+        </div>
+      </div>
+
+      <!-- STEP 3: ABOUT YOU -->
+      <div class="ob-pane hidden" id="ob-step-3">
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="ob-telephone">Phone / WhatsApp</label>
+            <input type="tel" inputmode="tel" autocomplete="tel" id="ob-telephone" placeholder="+91 98..." />
+          </div>
+          <div class="field">
+            <label for="ob-dob">Date of birth</label>
+            <input type="date" autocomplete="bday" id="ob-dob" />
+          </div>
+          <div class="field">
+            <label for="ob-height">Height</label>
+            <input type="text" id="ob-height" placeholder="e.g. 164 cm" />
+          </div>
+          <div class="field">
+            <label for="ob-preferred-time">Preferred workout time</label>
+            <select id="ob-preferred-time">
+              <option value="06:00 AM">06:00 AM</option>
+              <option value="07:00 AM">07:00 AM</option>
+              <option value="08:30 AM">08:30 AM</option>
+              <option value="05:30 PM">05:30 PM</option>
+              <option value="06:30 PM">06:30 PM</option>
+              <option value="07:30 PM">07:30 PM</option>
+            </select>
+          </div>
+          <div class="field span-2">
+            <label for="ob-address">Home / neighborhood address</label>
+            <input type="text" autocomplete="street-address" id="ob-address" placeholder="e.g. Kothrud, Pune" />
+          </div>
+          <div class="field">
+            <label for="ob-ec-name">Emergency contact name</label>
+            <input type="text" id="ob-ec-name" placeholder="Family or friend" />
+          </div>
+          <div class="field">
+            <label for="ob-ec-rel">Relationship</label>
+            <input type="text" id="ob-ec-rel" placeholder="e.g. Spouse, Parent" />
+          </div>
+          <div class="field span-2">
+            <label for="ob-ec-phone">Emergency phone</label>
+            <input type="tel" inputmode="tel" id="ob-ec-phone" placeholder="+91 ..." />
+          </div>
+        </div>
+        <p class="inline-form-error hidden" id="ob-err-3" role="alert"></p>
+        <div class="ob-nav-row">
+          <button type="button" class="btn-outline-lg" id="ob-back-3">Back</button>
+          <button type="button" class="btn-solid-lg" id="ob-next-3">Next: Health check</button>
+        </div>
+      </div>
+
+      <!-- STEP 4: ONE-QUESTION-PER-SCREEN HEALTH CHECK -->
+      <div class="ob-pane hidden" id="ob-step-4">
+        <div class="hc-stage" id="hc-question-stage">
+          <span class="mono-label dark" id="hc-q-counter">Question 1 of 18</span>
+          <h4 class="hc-q-prompt" id="hc-q-prompt">Question text</h4>
+          <div id="hc-q-controls"></div>
+          <div id="hc-q-followup" class="hidden" style="margin-top:0.85rem;"></div>
+        </div>
+        <div class="ob-nav-row">
+          <button type="button" class="btn-outline-lg" id="hc-prev-btn">Back</button>
+          <button type="button" class="btn-outline-lg" id="hc-skip-btn">Skip</button>
+          <button type="button" class="btn-solid-lg" id="hc-next-btn">Next</button>
+        </div>
+      </div>
+
+      <!-- STEP 5: CONSENT -->
+      <div class="ob-pane hidden" id="ob-step-5">
+        <div class="consent-box">
+          <label class="consent-check">
+            <input type="checkbox" id="ob-consent-accepted" />
+            <span>
+              I agree to share my fitness and health check details with Diksha so she can coach me safely. Only Diksha and I can see this record, and I can export or delete it anytime.
+            </span>
+          </label>
+          <label class="consent-check">
+            <input type="checkbox" id="ob-consent-public" />
+            <span>
+              Optional: allow my milestone progress (first name &amp; initial only) to appear in Client Results.
+            </span>
+          </label>
+        </div>
+        <p class="inline-form-error hidden" id="ob-err-5" role="alert"></p>
+        <div class="ob-nav-row">
+          <button type="button" class="btn-outline-lg" id="ob-back-5">Back</button>
+          <button type="button" class="btn-solid-lg" id="ob-finish-btn">Finish &amp; start coaching</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Badge Detail Modal -->
   <div class="modal-backdrop hidden" id="badge-detail-modal" role="dialog" aria-modal="true" aria-labelledby="bd-name">
     <div class="modal-card light-modal" style="width:min(480px,94vw); text-align:center;">
@@ -1265,13 +1060,12 @@
   <!-- Health Disclaimer Footer -->
   <footer class="site-footer">
     <div class="container site-footer-inner">
-      <span>DIKSHA STUDIO &middot; Physical Training &amp; Client Accountability</span>
-      <span>Disclaimer: Training guidance is for fitness coaching purposes only and is not medical advice.</span>
+      <span>Diksha Studio · Personal Physical Training</span>
+      <span>Coaching guidance is for fitness training only and is not medical advice.</span>
     </div>
   </footer>
 
-  <script src="/share-card.js" defer></script>
-  <script src="/motion.js" defer></script>
-  <script src="/app.js" defer></script>
+  <script type="module" src="/motion.js?v=5"></script>
+  <script type="module" src="/app.js?v=5"></script>
 </body>
 </html>

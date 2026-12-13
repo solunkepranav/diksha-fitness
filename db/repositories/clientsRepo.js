@@ -83,23 +83,33 @@ async function createClient(db, payload, options = {}) {
     throw err;
   }
 
+  const isQuick = Boolean(payload.quickSignup);
+  const goals = payload.goals || {};
   const tz = normalizeTimezone(payload.timezone);
   const nowIso = new Date().toISOString();
   const todayLocal = getUserLocalDate(tz);
   const userId = options.id || `client-${randomToken(6)}`;
-  const startW = Number(payload.goals.startingWeight);
-  const targetW = Number(payload.goals.targetWeight);
-  const weeklyTarget = Number(payload.goals.weeklySessionsTarget || 4);
-  const preferredTime = payload.goals.preferredTime || '07:00 AM';
+  const startW = Number(goals.startingWeight || 70);
+  const targetW = Number(goals.targetWeight || 65);
+  const weeklyTarget = Number(goals.weeklySessionsTarget || 4);
+  const preferredTime = goals.preferredTime || '07:00 AM';
   const recurringPlan = options.recurringPlan || buildDefaultRecurringPlan(preferredTime, tz);
   const passwordHash = options.unusablePassword
     ? hashPassword(randomToken(32))
     : hashPassword(payload.password);
 
-  const medicalObj = {
-    ...payload.medical,
-    date: payload.medical.date || todayLocal,
-  };
+  const medicalObj = isQuick
+    ? {
+        name: String(payload.name || '').trim(),
+        date: todayLocal,
+        onboardingStep: 2,
+      }
+    : {
+        ...payload.medical,
+        date: payload.medical.date || todayLocal,
+        onboardingStep: 5,
+      };
+  const consentAtVal = options.consentAt !== undefined ? options.consentAt : isQuick ? '' : nowIso;
 
   await db.transaction(async (tx) => {
     await tx.run(
@@ -149,17 +159,17 @@ async function createClient(db, payload, options = {}) {
         tag,
         needsClearance ? 1 : 0,
         flagsJson,
-        options.consentAt || nowIso,
+        consentAtVal,
         CONSENT_VERSION,
         payload.consentPublic ? 1 : 0,
         options.publicQuote || null,
-        payload.goals.primaryGoal || 'Fat Loss & Lean Tone',
+        goals.primaryGoal || 'Fat Loss & Lean Tone',
         startW,
         targetW,
         weeklyTarget,
         preferredTime,
         JSON.stringify(recurringPlan),
-        options.trainerNotes || payload.goals.notes || '',
+        options.trainerNotes || goals.notes || '',
         Number(options.durationMonths || 1),
       ]
     );
@@ -173,11 +183,14 @@ async function createClient(db, payload, options = {}) {
 
     await tx.run('INSERT INTO reminder_preferences (client_id, morning_time) VALUES (?, ?)', [userId, '07:00']);
 
-    await tx.run(
-      `INSERT INTO xp_events (id, client_id, amount, reason, ref_id, event_date, created_at)
-       VALUES (?, ?, 100, 'profile_complete', ?, ?, ?)`,
-      [`xpe-${randomToken(6)}`, userId, `profile:${userId}`, todayLocal, nowIso]
-    );
+    if (consentAtVal) {
+      await tx.run(
+        `INSERT INTO xp_events (id, client_id, amount, reason, ref_id, event_date, created_at)
+         VALUES (?, ?, 100, 'profile_complete', ?, ?, ?)
+         ON CONFLICT (client_id, reason, ref_id) DO NOTHING`,
+        [`xpe-${randomToken(6)}`, userId, `profile:${userId}`, todayLocal, nowIso]
+      );
+    }
 
     await generateUpcomingSessions(tx, userId, recurringPlan, tz, 8);
     await rebuildGamification(tx, userId);
@@ -285,6 +298,8 @@ async function getClientFull(db, clientId) {
     emailVerified: Boolean(row.email_verified),
     isSample: Boolean(row.is_sample),
     joinedAt: row.created_at.slice(0, 10),
+    healthCheckComplete: Boolean(row.consent_at && row.dob && row.emergency_contact),
+    onboardingStep: Number(medical.onboardingStep || (row.consent_at ? 5 : 2)),
     consentAt: row.consent_at,
     consentVersion: row.consent_version,
     consentPublic: Boolean(row.consent_public),
@@ -479,6 +494,142 @@ async function updateClientSelf(db, clientId, patch) {
   return getClientFull(db, clientId);
 }
 
+async function updateClientOnboarding(db, clientId, patch) {
+  const current = await getClientFull(db, clientId);
+  if (!current) return null;
+  if (current.healthCheckComplete) {
+    const err = new Error('Onboarding is already completed.');
+    err.status = 403;
+    throw err;
+  }
+
+  const nowIso = new Date().toISOString();
+  const tz = normalizeTimezone(patch.timezone || current.timezone);
+  const todayLocal = getUserLocalDate(tz);
+
+  await db.transaction(async (tx) => {
+    const mergedMedical = {
+      ...current.medical,
+      ...(patch.medical || {}),
+      onboardingStep: Number(patch.onboardingStep || current.onboardingStep || 2),
+    };
+    delete mergedMedical.age;
+    delete mergedMedical.weight;
+
+    const { enc, iv, tag, needsClearance, flagsJson } = await appendMedicalVersion(tx, clientId, mergedMedical, clientId);
+
+    const sets = [
+      'medical_enc = ?',
+      'medical_iv = ?',
+      'medical_tag = ?',
+      'needs_clearance = ?',
+      'clearance_flags_json = ?',
+    ];
+    const params = [enc, iv, tag, needsClearance ? 1 : 0, flagsJson];
+
+    const medColumnMap = {
+      telephone: 'telephone',
+      dob: 'dob',
+      height: 'height_cm',
+      emergencyContact: 'emergency_contact',
+      relationship: 'emergency_relationship',
+      address: 'address',
+      phone: 'emergency_phone',
+      physician: 'physician_name',
+      specialty: 'physician_specialty',
+      physicianAddress: 'physician_address',
+      physicianPhone: 'physician_phone',
+    };
+    for (const [key, col] of Object.entries(medColumnMap)) {
+      if (mergedMedical[key] !== undefined) {
+        sets.push(`${col} = ?`);
+        params.push(String(mergedMedical[key] || ''));
+      }
+    }
+
+    if (mergedMedical.name) {
+      await tx.run('UPDATE users SET name = ?, updated_at = ? WHERE id = ?', [
+        mergedMedical.name,
+        nowIso,
+        clientId,
+      ]);
+    }
+
+    let rebuildSessions = false;
+    if (patch.goals) {
+      if (patch.goals.primaryGoal !== undefined) {
+        sets.push('primary_goal = ?');
+        params.push(patch.goals.primaryGoal);
+      }
+      if (patch.goals.startingWeight !== undefined) {
+        const sw = Number(patch.goals.startingWeight);
+        sets.push('starting_weight_kg = ?');
+        params.push(sw);
+        const measCount = Number((await tx.get('SELECT COUNT(*) AS cnt FROM measurements WHERE client_id = ?', [clientId]))?.cnt || 0);
+        if (measCount <= 1) {
+          await tx.run(
+            "UPDATE measurements SET weight_kg = ? WHERE client_id = ? AND note = 'Initial intake measurement'",
+            [sw, clientId]
+          );
+        }
+      }
+      if (patch.goals.targetWeight !== undefined) {
+        sets.push('target_weight_kg = ?');
+        params.push(Number(patch.goals.targetWeight));
+      }
+      if (patch.goals.weeklySessionsTarget !== undefined) {
+        sets.push('weekly_sessions_target = ?');
+        params.push(Number(patch.goals.weeklySessionsTarget));
+        rebuildSessions = true;
+      }
+      if (patch.goals.preferredTime !== undefined) {
+        sets.push('preferred_time = ?');
+        params.push(patch.goals.preferredTime);
+        rebuildSessions = true;
+      }
+    }
+
+    if (typeof patch.consentPublic === 'boolean') {
+      sets.push('consent_public = ?');
+      params.push(patch.consentPublic ? 1 : 0);
+    }
+
+    if (patch.consentAccepted === true) {
+      if (!mergedMedical.dob || !mergedMedical.height || !mergedMedical.telephone || !mergedMedical.emergencyContact || !mergedMedical.phone) {
+        const err = new Error('Please finish the About You step (phone, DOB, height, emergency contact) before submitting consent.');
+        err.status = 400;
+        throw err;
+      }
+      sets.push('consent_at = ?');
+      params.push(nowIso);
+    }
+
+    if (rebuildSessions) {
+      const prefTime = patch.goals?.preferredTime || current.goals.preferredTime || '07:00 AM';
+      const newPlan = buildDefaultRecurringPlan(prefTime, tz);
+      sets.push('recurring_plan_json = ?');
+      params.push(JSON.stringify(newPlan));
+      await tx.run("DELETE FROM sessions WHERE client_id = ? AND status = 'scheduled' AND starts_at > ?", [clientId, nowIso]);
+      await generateUpcomingSessions(tx, clientId, newPlan, tz, 8);
+    }
+
+    params.push(clientId);
+    await tx.run(`UPDATE client_profiles SET ${sets.join(', ')} WHERE user_id = ?`, params);
+
+    if (patch.consentAccepted === true) {
+      await tx.run(
+        `INSERT INTO xp_events (id, client_id, amount, reason, ref_id, event_date, created_at)
+         VALUES (?, ?, 100, 'profile_complete', ?, ?, ?)
+         ON CONFLICT (client_id, reason, ref_id) DO NOTHING`,
+        [`xpe-${randomToken(6)}`, clientId, `profile:${clientId}`, todayLocal, nowIso]
+      );
+      await rebuildGamification(tx, clientId);
+    }
+  });
+
+  return getClientFull(db, clientId);
+}
+
 async function updateClientAdmin(db, clientId, patch, adminId, ip) {
   const existing = await getClientFull(db, clientId);
   if (!existing) return null;
@@ -567,7 +718,7 @@ async function getPublicShowcase(db) {
   const includeSamples = process.env.SEED_DEMO === '1' ? 1 : 0;
   const rows = await db.all(
     `SELECT u.id, u.name, u.is_sample,
-            p.duration_months, p.starting_weight_kg, p.public_quote, p.featured_week_at,
+            p.duration_months, p.starting_weight_kg, p.target_weight_kg, p.public_quote, p.featured_week_at,
             (SELECT m.weight_kg FROM measurements m WHERE m.client_id = u.id ORDER BY m.recorded_date DESC, m.created_at DESC LIMIT 1) AS ending_weight
      FROM users u
      JOIN client_profiles p ON p.user_id = u.id
@@ -585,6 +736,7 @@ async function getPublicShowcase(db) {
       durationMonths: Number(r.duration_months || 1),
       startingWeight: Number(r.starting_weight_kg),
       endingWeight: Number(r.ending_weight ?? r.starting_weight_kg),
+      targetWeight: Number(r.target_weight_kg ?? r.ending_weight ?? r.starting_weight_kg),
       quote: r.public_quote || 'Consistent four-session weeks make the target feel inevitable.',
       sample: Boolean(r.is_sample),
       clientOfTheWeek: Boolean(r.featured_week_at),
@@ -599,6 +751,7 @@ module.exports = {
   getClientFull,
   listAllClients,
   updateClientSelf,
+  updateClientOnboarding,
   updateClientAdmin,
   deleteClientAccount,
   getPublicShowcase,

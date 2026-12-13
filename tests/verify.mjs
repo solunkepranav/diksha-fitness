@@ -1193,7 +1193,10 @@ async function runTests() {
     for (const id of ['client-pane-today', 'client-pane-progress', 'client-pane-trophies', 'client-pane-leaderboard', 'client-pane-profile', 'client-desktop-tabs', 'client-mobile-tabs']) {
       assert.ok(html.includes(id), `Expected Phase 5 element #${id} in index.html`);
     }
-    const css = fs.readFileSync(path.join(__dirname, '..', 'public', 'styles.css'), 'utf8');
+    const css =
+      fs.readFileSync(path.join(__dirname, '..', 'public', 'styles.css'), 'utf8') +
+      '\n' +
+      fs.readFileSync(path.join(__dirname, '..', 'public', 'styles-app.css'), 'utf8');
     assert.ok(css.includes(':focus-visible'));
     assert.ok(css.includes('.mobile-bottom-tabs'));
     // Verify every hex color in CSS is strictly grayscale (R === G === B)
@@ -1319,7 +1322,21 @@ async function runTests() {
           }
         }
       };
-      for (const f of ['index.html', 'styles.css', 'app.js', 'share-card.js', 'motion.js']) {
+      for (const f of [
+        'index.html',
+        'offline.html',
+        'styles.css',
+        'styles-app.css',
+        'app.js',
+        'share-card.js',
+        'motion.js',
+        'js/core.js',
+        'js/landing.js',
+        'js/auth.js',
+        'js/client-app.js',
+        'js/admin-app.js',
+        'js/weight-chart.js',
+      ]) {
         checkMonoHex(fs.readFileSync(path.join(__dirname, '..', 'public', f), 'utf8'), f);
       }
     } finally {
@@ -1403,6 +1420,165 @@ async function runTests() {
       app.server.close();
       await app.db.close();
       fs.rmSync(slDir, { recursive: true, force: true });
+      process.env = prevEnv;
+    }
+  }
+
+  // 11. v3 Phase 1: Simplified 5-section landing, zero dev jargon, no JetBrains Mono, mobile chrome
+  {
+    const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+    for (const id of ['bm-hero', 'meet-diksha', 'how-it-works', 'public-results-section', 'consult', 'mobile-menu-btn', 'mobile-nav-sheet', 'mobile-sticky-cta', 'login-pw-toggle']) {
+      assert.ok(html.includes(id), `Expected Phase 1 v3 element #${id} in index.html`);
+    }
+    assert.equal(html.includes('JetBrains Mono'), false, 'JetBrains Mono should be removed from public index.html');
+    assert.equal(html.includes('Diksha Admin'), false, 'Public nav must not show Diksha Admin link');
+    assert.equal(html.includes('Medical-First'), false, 'No Medical-First dev jargon on landing');
+    assert.equal(html.includes('Individual Client Excel'), false, 'No Excel jargon on landing');
+    assert.equal(html.includes('Private Health Ledger'), false, 'Sign-in screen must not have marketing panel');
+    assert.ok(html.includes('Your health data is private.'), 'Expected privacy note below login form');
+
+    // v3 Phase 2: Tiered motion checks
+    assert.equal(html.includes('feGaussianBlur'), false, 'Animated SVG feGaussianBlur filters must be removed');
+    assert.equal(html.includes('gsap.min.js'), false, 'GSAP must not be eagerly loaded in initial HTML head');
+    const motionJs = fs.readFileSync(path.join(__dirname, '..', 'public', 'motion.js'), 'utf8');
+    assert.ok(motionJs.includes('detectMotionTier'));
+    assert.ok(motionJs.includes('IntersectionObserver'));
+    assert.ok(motionJs.includes('saveData'));
+    assert.ok(motionJs.includes('deviceMemory'));
+
+    // v3 Phase 3 HTML markup & balanced <main> landmarks
+    assert.equal(html.match(/<main\b/g)?.length, html.match(/<\/main>/g)?.length, 'Balanced <main> landmarks required');
+    for (const id of ['cd-finish-healthcheck-card', 'onboarding-wizard-modal', 'hc-question-stage', 'su-pw-toggle', 'su-pw-strength']) {
+      assert.ok(html.includes(id), `Expected Phase 3 element #${id} in index.html`);
+    }
+
+    // v3 Phase 4: One-thing-per-screen client UI + mobile Admin cards + optimistic haptic
+    assert.equal((html.match(/id="cd-daily-quote"/g) || []).length, 1, 'Expected single #cd-daily-quote in Today tab');
+    for (const id of ['btn-checklist-see-all', 'log-today-fab', 'cd-meas-details-list', 'cd-inline-trophy-filters', 'ranks-seg-board', 'cd-lb-podium', 'ad-mobile-cards']) {
+      assert.ok(html.includes(id), `Expected Phase 4 element #${id} in index.html`);
+    }
+    const clientJs = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'client-app.js'), 'utf8');
+    const adminJs = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'admin-app.js'), 'utf8');
+    assert.ok(clientJs.includes('navigator.vibrate'), 'Expected subtle haptic feedback in client-app.js');
+    assert.ok(adminJs.includes('ad-mobile-cards'), 'Expected mobile admin card renderer in admin-app.js');
+    assert.equal(clientJs.includes('JetBrains Mono'), false, 'JetBrains Mono should be removed');
+
+    // v3 Phase 5: Split bundles, self-hosted fonts, no CDN Chart.js, offline & SW checks
+    assert.equal(html.includes('fonts.googleapis.com'), false, 'External Google Fonts link must be removed');
+    assert.equal(html.includes('chart.umd.min.js'), false, 'CDN Chart.js must be removed');
+    assert.ok(fs.existsSync(path.join(__dirname, '..', 'public', 'fonts', 'plus-jakarta-sans-latin.woff2')));
+    assert.ok(fs.existsSync(path.join(__dirname, '..', 'public', 'fonts', 'instrument-serif-latin.woff2')));
+    const offHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'offline.html'), 'utf8');
+    assert.ok(offHtml.includes("You're offline. Today's session and clip link are saved."));
+    const swJs = fs.readFileSync(path.join(__dirname, '..', 'public', 'service-worker.js'), 'utf8');
+    assert.ok(swJs.includes("url.pathname.startsWith('/api/')"));
+  }
+
+  // 12. v3 Phase 3: Progressive 5-step onboarding API + lock after consent
+  {
+    const prevEnv = { ...process.env };
+    const obDir = makeTempDir('diksha-ob-');
+    process.env.SEED_DEMO = '0';
+    process.env.ADMIN_EMAIL = 'coach@example.com';
+    process.env.ADMIN_PASSWORD = 'StrongAdminPassword!123';
+    process.env.DATA_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+
+    const app = await createApp({ dataDir: obDir, disableScheduler: true });
+    await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
+    const { port } = app.server.address();
+    const base = `http://127.0.0.1:${port}`;
+
+    try {
+      // Step 1: Quick signup creates account cleanly with healthCheckComplete=false
+      const su = await fetch(`${base}/api/auth/signup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          quickSignup: true,
+          name: 'Meera Nair',
+          email: 'meera@example.com',
+          password: 'MeeraStrongPassword#9',
+          timezone: 'Asia/Kolkata',
+        }),
+      });
+      assert.equal(su.status, 201);
+      const suCookies = extractCookies(su.headers.getSetCookie());
+      const suJson = await su.json();
+      const cid = suJson.user.id;
+      assert.equal(suJson.user.healthCheckComplete, false);
+      assert.equal(suJson.user.onboardingStep, 2);
+      assert.equal(suJson.user.gamification.xp, 0);
+
+      // Step 2 + 3 autosave via /onboarding
+      const s2 = await fetch(`${base}/api/clients/${cid}/onboarding`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(suCookies), 'X-CSRF-Token': suCookies.diksha_csrf },
+        body: JSON.stringify({
+          onboardingStep: 4,
+          goals: { primaryGoal: 'Strength & Muscle Building', startingWeight: 72, targetWeight: 66, preferredTime: '06:00 AM' },
+          medical: {
+            telephone: '9820011223',
+            dob: '1994-03-15',
+            height: '162 cm',
+            address: 'Kothrud, Pune',
+            emergencyContact: 'Rohan Nair',
+            relationship: 'Spouse',
+            phone: '9820011224',
+          },
+        }),
+      });
+      assert.equal(s2.status, 200);
+      const s2Json = await s2.json();
+      assert.equal(s2Json.client.goals.startingWeight, 72);
+      assert.equal(s2Json.client.goals.targetWeight, 66);
+      assert.equal(s2Json.client.healthCheckComplete, false);
+
+      // Step 4 + 5 Consent completes onboarding, derives needsClearance, awards +100 XP, and locks /onboarding
+      const s5 = await fetch(`${base}/api/clients/${cid}/onboarding`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(suCookies), 'X-CSRF-Token': suCookies.diksha_csrf },
+        body: JSON.stringify({
+          onboardingStep: 5,
+          consentAccepted: true,
+          consentPublic: false,
+          medical: { highBloodPressure: 'Yes', smoke: 'No' },
+        }),
+      });
+      assert.equal(s5.status, 200);
+      const s5Json = await s5.json();
+      assert.equal(s5Json.client.healthCheckComplete, true);
+      assert.equal(s5Json.client.needsClearance, true);
+      assert.equal(s5Json.client.gamification.xp, 100);
+
+      // Trying to tamper via /onboarding after completion returns 403
+      const lockedRes = await fetch(`${base}/api/clients/${cid}/onboarding`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(suCookies), 'X-CSRF-Token': suCookies.diksha_csrf },
+        body: JSON.stringify({ goals: { targetWeight: 45 } }),
+      });
+      assert.equal(lockedRes.status, 403);
+
+      // Phase 5 Server-Timing, Cache-Control, and RUM beacon
+      const rootPage = await fetch(`${base}/`);
+      assert.equal(rootPage.status, 200);
+      assert.ok(rootPage.headers.get('server-timing')?.includes('app;dur='));
+      assert.equal(rootPage.headers.get('cache-control'), 'no-cache');
+
+      const fontRes = await fetch(`${base}/fonts/plus-jakarta-sans-latin.woff2`);
+      assert.equal(fontRes.status, 200);
+      assert.equal(fontRes.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+
+      const rumRes = await fetch(`${base}/api/rum`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ route: '/', lcp: 1120, inp: 35, cls: 0 }),
+      });
+      assert.equal(rumRes.status, 204);
+    } finally {
+      app.server.closeAllConnections?.();
+      app.server.close();
+      await app.db.close();
+      fs.rmSync(obDir, { recursive: true, force: true });
       process.env = prevEnv;
     }
   }

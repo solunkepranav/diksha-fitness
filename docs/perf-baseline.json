@@ -1,0 +1,190 @@
+{
+  "measuredAt": "2026-12-13T03:37:57.198Z",
+  "targetUrl": "local-isolated-server",
+  "profile": {
+    "devices": [
+      "Pixel 5",
+      "iPhone 12"
+    ],
+    "network": "Slow 4G (1.6 Mbps down, 750 Kbps up, 150ms RTT)",
+    "cpuThrottle": "4x"
+  },
+  "budgets": {
+    "lcpMs": 2500,
+    "inpMs": 200,
+    "cls": 0.05,
+    "tbtMs": 200,
+    "firstLoadJsGzipBytes": 122880,
+    "landingTotalBytes": 614400,
+    "scrollFps": 55,
+    "lighthousePerf": 90,
+    "lighthouseA11y": 95
+  },
+  "playwright": [
+    {
+      "device": "Pixel 5",
+      "route": "/",
+      "requests": 16,
+      "lcpMs": 1576,
+      "inpMs": 68,
+      "cls": 0.0587,
+      "longTasksCount": 4,
+      "longTasksTotalMs": 425,
+      "scrollLongTasksCount": 0,
+      "scrollLongTasksMs": 0,
+      "scrollFramesSampled": 247,
+      "traceFrameEvents": 0,
+      "p95FrameMs": 13.9,
+      "scrollFps": 119.7,
+      "droppedFrames": 0,
+      "bytesGzip": {
+        "js": 141389,
+        "css": 9612,
+        "font": 123990,
+        "document": 14265,
+        "image": 0,
+        "totalExcludingPoster": 289594
+      },
+      "bytesRaw": {
+        "js": 417361,
+        "css": 64788,
+        "font": 123896,
+        "document": 64474,
+        "image": 0,
+        "totalExcludingPoster": 670930
+      }
+    },
+    {
+      "device": "Pixel 5",
+      "route": "/dashboard",
+      "requests": 23,
+      "lcpMs": 2920,
+      "inpMs": 110,
+      "cls": 0.0123,
+      "longTasksCount": 5,
+      "longTasksTotalMs": 687,
+      "scrollLongTasksCount": 1,
+      "scrollLongTasksMs": 60,
+      "scrollFramesSampled": 286,
+      "traceFrameEvents": 0,
+      "p95FrameMs": 7.1,
+      "scrollFps": 136.8,
+      "droppedFrames": 1,
+      "bytesGzip": {
+        "js": 141389,
+        "css": 9612,
+        "font": 123990,
+        "document": 14265,
+        "image": 0,
+        "totalExcludingPoster": 305894
+      },
+      "bytesRaw": {
+        "js": 417361,
+        "css": 64788,
+        "font": 123896,
+        "document": 64474,
+        "image": 0,
+        "totalExcludingPoster": 802148
+      }
+    },
+    {
+      "device": "iPhone 12",
+      "route": "/",
+      "requests": 16,
+      "lcpMs": 1488,
+      "inpMs": 49,
+      "cls": 0.177,
+      "longTasksCount": 4,
+      "longTasksTotalMs": 421,
+      "scrollLongTasksCount": 0,
+      "scrollLongTasksMs": 0,
+      "scrollFramesSampled": 251,
+      "traceFrameEvents": 0,
+      "p95FrameMs": 13.9,
+      "scrollFps": 118.9,
+      "droppedFrames": 0,
+      "bytesGzip": {
+        "js": 141389,
+        "css": 9612,
+        "font": 123990,
+        "document": 14265,
+        "image": 0,
+        "totalExcludingPoster": 289594
+      },
+      "bytesRaw": {
+        "js": 417361,
+        "css": 64788,
+        "font": 123896,
+        "document": 64474,
+        "image": 0,
+        "totalExcludingPoster": 670930
+      }
+    },
+    {
+      "device": "iPhone 12",
+      "route": "/dashboard",
+      "requests": 23,
+      "lcpMs": 3104,
+      "inpMs": 101,
+      "cls": 0.0163,
+      "longTasksCount": 5,
+      "longTasksTotalMs": 649,
+      "scrollLongTasksCount": 0,
+      "scrollLongTasksMs": 0,
+      "scrollFramesSampled": 289,
+      "traceFrameEvents": 0,
+      "p95FrameMs": 7.1,
+      "scrollFps": 140.3,
+      "droppedFrames": 1,
+      "bytesGzip": {
+        "js": 141389,
+        "css": 9612,
+        "font": 123990,
+        "document": 14265,
+        "image": 0,
+        "totalExcludingPoster": 305887
+      },
+      "bytesRaw": {
+        "js": 417361,
+        "css": 64788,
+        "font": 123896,
+        "document": 64474,
+        "image": 0,
+        "totalExcludingPoster": 801960
+      }
+    }
+  ],
+  "lighthouse": {
+    "landing": {
+      "performanceScore": 99,
+      "accessibilityScore": 100,
+      "lcpMs": 1732,
+      "tbtMs": 8,
+      "cls": 0.0032,
+      "speedIndexMs": 1732,
+      "totalByteWeight": 506852,
+      "networkRequests": 19
+    },
+    "dashboard": {
+      "performanceScore": 83,
+      "accessibilityScore": 95,
+      "lcpMs": 4454,
+      "tbtMs": 77,
+      "cls": 0.0075,
+      "speedIndexMs": 1916,
+      "totalByteWeight": 578372,
+      "networkRequests": 28
+    }
+  },
+  "budgetFailures": [
+    "Pixel 5 /: CLS 0.0587 > 0.05",
+    "Pixel 5 /dashboard: LCP 2920ms > 2500ms",
+    "iPhone 12 /: CLS 0.177 > 0.05",
+    "iPhone 12 /dashboard: LCP 3104ms > 2500ms",
+    "Pixel 5 /: First-load JS 138.1KB gzip > 120KB",
+    "iPhone 12 /: First-load JS 138.1KB gzip > 120KB",
+    "Lighthouse dashboard: LCP 4454ms > 2500ms",
+    "Lighthouse dashboard: Performance 83 < 90"
+  ],
+  "passed": false
+}
