@@ -1,5 +1,5 @@
 export const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-export const ASSET_VERSION = '9';
+export const ASSET_VERSION = '10';
 
 export const CLIENT_TAB_PATHS = {
   today: '/app',

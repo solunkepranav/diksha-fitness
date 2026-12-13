@@ -8,8 +8,8 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/icons/icon-192.svg" />
   <link rel="preload" as="font" type="font/woff2" href="/fonts/plus-jakarta-sans-latin.woff2" crossorigin />
-  <script src="/js/route-hint.js?v=9"></script>
-  <link rel="stylesheet" href="/styles.css?v=9" />
+  <script src="/js/route-hint.js?v=10"></script>
+  <link rel="stylesheet" href="/styles.css?v=10" />
 </head>
 <body>
   <!-- Persistent Top Navigation -->
@@ -894,7 +894,11 @@
             </div>
           </div>
           <button type="button" class="btn-outline-sm" id="ad-add-oneoff-btn" style="margin-top:0.5rem;">Add One-Off Session &amp; Notify</button>
-          <div id="ad-upcoming-sessions-list" class="med-summary-grid" style="margin-top:1rem;"></div>
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:0.75rem; flex-wrap:wrap; margin-top:1rem;">
+            <span id="ad-upcoming-sessions-head" class="muted-text" style="font-size:0.85rem;">Upcoming scheduled sessions</span>
+            <button type="button" class="btn-outline-sm" id="ad-clear-upcoming-btn">Clear all upcoming</button>
+          </div>
+          <div id="ad-upcoming-sessions-list" class="med-summary-grid" style="margin-top:0.75rem;"></div>
         </div>
 
         <!-- Tab 4: Reminder Log & Ad-hoc Nudge -->
@@ -1373,7 +1377,7 @@
     </div>
   </footer>
 
-  <script type="module" src="/motion.js?v=9"></script>
-  <script type="module" src="/app.js?v=9"></script>
+  <script type="module" src="/motion.js?v=10"></script>
+  <script type="module" src="/app.js?v=10"></script>
 </body>
 </html>

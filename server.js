@@ -1157,6 +1157,24 @@ async function createApp(dbOptions = {}) {
             return sendJson(res, 201, { session: created });
           }
 
+          if (adminOneOffMatch && req.method === 'DELETE') {
+            const clientId = decodeURIComponent(adminOneOffMatch[1]);
+            const nowIso = new Date().toISOString();
+            const info = await db.run(
+              "UPDATE sessions SET status = 'cancelled' WHERE client_id = ? AND status = 'scheduled' AND starts_at >= ?",
+              [clientId, nowIso]
+            );
+            await writeAuditLog(db, {
+              actorId: session.userId,
+              actorRole: 'admin',
+              action: 'ADMIN_CLEAR_UPCOMING_SESSIONS',
+              targetClientId: clientId,
+              meta: { clearedCount: Number(info.changes || 0) },
+              ip,
+            });
+            return sendJson(res, 200, { ok: true, cleared: Number(info.changes || 0) });
+          }
+
           const adminExcelMatch = pathname.match(/^\/api\/admin\/(?:clients\/([^/]+)\/(?:excel|export-excel)|export\/client\/([^/]+))$/);
           if (adminExcelMatch && req.method === 'GET') {
             const clientId = decodeURIComponent(adminExcelMatch[1] || adminExcelMatch[2]);

@@ -10,8 +10,8 @@ import {
   registerModalCloser,
   showToast,
   state,
-} from './core.js?v=9';
-import { renderWeightChart } from './weight-chart.js?v=9';
+} from './core.js?v=10';
+import { renderWeightChart } from './weight-chart.js?v=10';
 
 let adminWired = false;
 let adminLeads = [];
@@ -637,8 +637,19 @@ function renderAdminInspector(client) {
   });
 
   const upcomingList = $('#ad-upcoming-sessions-list');
+  const upcomingHead = $('#ad-upcoming-sessions-head');
+  const clearUpcomingBtn = $('#ad-clear-upcoming-btn');
   if (upcomingList) {
-    const upcoming = (client.sessions || []).filter((s) => s.status === 'scheduled').slice(0, 8);
+    const allUpcoming = (client.sessions || []).filter((s) => s.status === 'scheduled');
+    const upcoming = allUpcoming.slice(0, 8);
+    if (upcomingHead) {
+      upcomingHead.textContent = allUpcoming.length
+        ? `Showing ${upcoming.length} of ${allUpcoming.length} upcoming scheduled sessions`
+        : 'Upcoming scheduled sessions (0)';
+    }
+    if (clearUpcomingBtn) {
+      clearUpcomingBtn.disabled = allUpcoming.length === 0;
+    }
     upcomingList.innerHTML = upcoming.length
       ? upcoming
           .map(
@@ -1087,6 +1098,25 @@ export function initAdminApp() {
       showToast('SESSION ADDED', 'One-off session scheduled and client notified.');
     } catch (err) {
       showToast('ERROR', err.message);
+    }
+  });
+
+  $('#ad-clear-upcoming-btn')?.addEventListener('click', async () => {
+    if (!state.selectedAdminClientId) return;
+    const btn = $('#ad-clear-upcoming-btn');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api(`/api/admin/clients/${encodeURIComponent(state.selectedAdminClientId)}/sessions`, {
+        method: 'DELETE',
+      });
+      const list = await api('/api/admin/clients');
+      state.adminClients = list.clients || [];
+      renderAdminDashboard();
+      showToast('SESSIONS CLEARED', `Cleared ${res.cleared || 0} upcoming scheduled sessions.`);
+    } catch (err) {
+      showToast('ERROR', err.message);
+    } finally {
+      if (btn) btn.disabled = false;
     }
   });
 

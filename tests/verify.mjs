@@ -2656,6 +2656,75 @@ async function runTests() {
       assert.equal(capturedMail.subject, 'नमस्ते — Verify Email');
       process.env = prevM;
     }
+
+    // Section 18: Admin clear all upcoming scheduled sessions for a client
+    {
+      const prevEnv18 = { ...process.env };
+      process.env.ADMIN_EMAIL = 'coach@example.com';
+      process.env.ADMIN_PASSWORD = 'StrongAdminPassword!123';
+      process.env.DATA_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+      const s18Dir = fs.mkdtempSync(path.join(os.tmpdir(), 'diksha-clear-sess-'));
+      const app18 = await createApp({ dataDir: s18Dir, disableScheduler: true });
+      await new Promise((r) => app18.server.listen(0, '127.0.0.1', r));
+      const base = `http://127.0.0.1:${app18.server.address().port}`;
+      try {
+        const adminLogin = await fetch(`${base}/api/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: 'coach@example.com', password: 'StrongAdminPassword!123' }),
+        });
+        assert.equal(adminLogin.status, 200);
+        const admCookies = extractCookies(adminLogin.headers.getSetCookie());
+
+        const reg = await fetch(`${base}/api/auth/signup`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            quickSignup: true,
+            name: 'Clear Session Client',
+            email: 'clear.client@example.com',
+            password: 'TestPassword123!',
+          }),
+        });
+        assert.equal(reg.status, 201);
+        const regJson = await reg.json();
+        const clientId = regJson.user.id;
+
+        const beforeList = await (
+          await fetch(`${base}/api/admin/clients`, { headers: { Cookie: cookieHeader(admCookies) } })
+        ).json();
+        const targetBefore = beforeList.clients.find((c) => c.id === clientId);
+        const scheduledBefore = (targetBefore.sessions || []).filter((s) => s.status === 'scheduled');
+        assert.ok(scheduledBefore.length > 0, 'Client should have upcoming scheduled sessions');
+
+        const clearRes = await fetch(`${base}/api/admin/clients/${encodeURIComponent(clientId)}/sessions`, {
+          method: 'DELETE',
+          headers: {
+            Cookie: cookieHeader(admCookies),
+            'X-CSRF-Token': admCookies.diksha_csrf,
+          },
+        });
+        assert.equal(clearRes.status, 200);
+        const clearJson = await clearRes.json();
+        assert.equal(clearJson.ok, true);
+        assert.ok(clearJson.cleared >= scheduledBefore.length);
+
+        const afterList = await (
+          await fetch(`${base}/api/admin/clients`, { headers: { Cookie: cookieHeader(admCookies) } })
+        ).json();
+        const targetAfter = afterList.clients.find((c) => c.id === clientId);
+        const scheduledAfter = (targetAfter.sessions || []).filter(
+          (s) => s.status === 'scheduled' && s.startsAt >= new Date().toISOString()
+        );
+        assert.equal(scheduledAfter.length, 0, 'No future scheduled sessions should remain after clear');
+      } finally {
+        app18.server.closeAllConnections?.();
+        app18.server.close();
+        await app18.db.close();
+        fs.rmSync(s18Dir, { recursive: true, force: true });
+        process.env = prevEnv18;
+      }
+    }
   }
 
   console.log('ALL_PHASES_0_TO_7_TESTS_PASSED');
