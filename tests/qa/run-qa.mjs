@@ -410,6 +410,51 @@ async function run() {
     assert.ok(zipPath && fs.statSync(zipPath).size > 0, 'Downloaded ZIP file must be non-empty');
     await adminCtx.close();
 
+    // Mobile Leads flow on Pixel 5 and iPhone 12: submit callback form -> admin Leads tab -> warning banner -> tap WhatsApp -> status becomes Contacted
+    for (const [devName, phoneInput, expectedNorm] of [
+      ['Pixel 5', '98765 43210', '+919876543210'],
+      ['iPhone 12', '+91 98765-43211', '+919876543211'],
+    ]) {
+      const { defaultBrowserType: _lDt, ...devDesc } = devices[devName];
+      const lCtx = await browser.newContext({ ...devDesc, ignoreHTTPSErrors: true });
+      const lPage = await lCtx.newPage();
+      await lPage.goto(baseUrl, { waitUntil: 'networkidle' });
+      await lPage.fill('#lead-name', `Lead ${devName}`);
+      await lPage.fill('#lead-phone', phoneInput);
+      await lPage.click('#lead-submit-btn');
+      await lPage.waitForSelector('#lead-form-success:not(.hidden)');
+      const okMsg = (await lPage.locator('#lead-form-success').textContent())?.trim();
+      assert.equal(okMsg, 'Thanks, Diksha will contact you soon.');
+
+      await lPage.goto(`${baseUrl}/login`, { waitUntil: 'networkidle' });
+      await lPage.fill('#login-email', 'coach@example.com');
+      await lPage.fill('#login-password', 'StrongAdminPassword!123');
+      await lPage.click('#login-form button[type="submit"]');
+      await lPage.waitForSelector('#view-admin:not(.hidden)');
+      await lPage.click('#ad-tab-leads');
+      await lPage.waitForSelector('#ad-panel-leads:not(.hidden)');
+      assert.equal(await lPage.locator('#ad-leads-alert-banner').isVisible(), true, `[${devName}] Expected alert banner when email/push unconfigured`);
+      const leadCard = lPage.locator('.lead-card', { hasText: expectedNorm });
+      await leadCard.waitFor({ state: 'visible' });
+      const waHref = await leadCard.locator('.lead-wa-btn').getAttribute('href');
+      assert.ok(waHref?.startsWith(`https://wa.me/${expectedNorm.replace('+', '')}?text=`));
+
+      const [patchRes] = await Promise.all([
+        lPage.waitForResponse((r) => r.url().includes('/api/admin/leads/') && r.request().method() === 'PATCH'),
+        leadCard.locator('.lead-wa-btn').click(),
+      ]);
+      assert.equal(patchRes.status(), 200);
+      await lPage.waitForFunction(
+        (norm) => {
+          const cards = Array.from(document.querySelectorAll('.lead-card'));
+          const card = cards.find((c) => c.textContent?.includes(norm));
+          return card?.querySelector('.lead-status-chip')?.textContent?.trim().toLowerCase() === 'contacted';
+        },
+        expectedNorm
+      );
+      await lCtx.close();
+    }
+
     const files = fs.readdirSync(SCREENSHOT_DIR).filter((f) => f.endsWith('.png'));
     console.log(JSON.stringify({ ok: true, devices: ['Pixel 5', 'iPhone 12'], widths: [320, 360, 390, 412], screenshotsCount: files.length, screenshotDir: SCREENSHOT_DIR }, null, 2));
   } finally {

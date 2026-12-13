@@ -199,16 +199,17 @@ async function adminUpdateChecklistItemXp(db, itemId, xpAmount) {
   return info.changes > 0;
 }
 
-async function createLead(db, { name, phone, goal }) {
+async function createLead(db, { name, phone, phoneNormalized, goal, source, consentAt, ipHash }) {
   const id = `lead-${randomToken(6)}`;
-  await db.run('INSERT INTO leads (id, name, phone, goal, created_at) VALUES (?, ?, ?, ?, ?)', [
-    id,
-    name,
-    phone,
-    goal || '',
-    new Date().toISOString(),
-  ]);
-  return id;
+  const now = new Date().toISOString();
+  const norm = phoneNormalized || phone;
+  await db.run(
+    `INSERT INTO leads
+      (id, name, phone, phone_normalized, goal, status, notes, source, consent_at, ip_hash, created_at)
+     VALUES (?, ?, ?, ?, ?, 'new', '', ?, ?, ?, ?)`,
+    [id, name, norm, norm, goal || '', source || 'callback_form', consentAt || now, ipHash || '', now]
+  );
+  return db.get('SELECT * FROM leads WHERE id = ?', [id]);
 }
 
 module.exports = {

@@ -14,7 +14,7 @@ import {
   state,
   syncHistory,
   transitionUi,
-} from './js/core.js?v=7';
+} from './js/core.js?v=8';
 
 let landingMod = null;
 let authMod = null;
@@ -176,7 +176,9 @@ async function handleAuthenticated(role, opts = {}) {
     const [adm, list] = await Promise.all([ensureAdmin(), api('/api/admin/clients')]);
     state.adminClients = list.clients || [];
     adm.renderAdminDashboard();
+    await adm.loadAdminLeads();
     setView('admin', { push: false, replace: true });
+    if (window.location.hash === '#leads') adm.setAdminTab('leads');
     showToast('WELCOME DIKSHA', 'Loaded client roster & audit-logged admin session.');
   } else {
     const cl = await ensureClient();
@@ -394,7 +396,9 @@ window.addEventListener('DOMContentLoaded', async () => {
       const [adm, list] = await Promise.all([ensureAdmin(), api('/api/admin/clients')]);
       state.adminClients = list.clients || [];
       adm.renderAdminDashboard();
+      await adm.loadAdminLeads();
       setView('admin', { push: false, replace: true });
+      if (window.location.hash === '#leads') adm.setAdminTab('leads');
       return;
     }
 

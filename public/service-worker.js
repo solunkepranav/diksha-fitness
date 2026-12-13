@@ -1,19 +1,19 @@
-const CACHE_NAME = 'diksha-shell-v7';
+const CACHE_NAME = 'diksha-shell-v8';
 const PRECACHE_URLS = [
   '/',
   '/index.html',
   '/offline.html',
-  '/styles.css?v=7',
-  '/styles-app.css?v=7',
-  '/app.js?v=7',
-  '/motion.js?v=7',
-  '/js/route-hint.js?v=7',
-  '/js/core.js?v=7',
-  '/js/landing.js?v=7',
-  '/js/auth.js?v=7',
-  '/js/client-app.js?v=7',
-  '/js/weight-chart.js?v=7',
-  '/js/offline.js?v=7',
+  '/styles.css?v=8',
+  '/styles-app.css?v=8',
+  '/app.js?v=8',
+  '/motion.js?v=8',
+  '/js/route-hint.js?v=8',
+  '/js/core.js?v=8',
+  '/js/landing.js?v=8',
+  '/js/auth.js?v=8',
+  '/js/client-app.js?v=8',
+  '/js/weight-chart.js?v=8',
+  '/js/offline.js?v=8',
   '/fonts/plus-jakarta-sans-latin.woff2',
   '/fonts/instrument-serif-latin.woff2',
   '/icons/icon-192.svg',
@@ -114,6 +114,12 @@ self.addEventListener('notificationclick', (event) => {
 
   if (event.action === 'cant_make_it' && data.sessionId) {
     targetUrl = `/?view=client&reschedule=${encodeURIComponent(data.sessionId)}`;
+  } else if (event.action === 'call' && data.callUrl) {
+    event.waitUntil(self.clients.openWindow(data.callUrl));
+    return;
+  } else if (event.action === 'whatsapp' && data.whatsappUrl) {
+    event.waitUntil(self.clients.openWindow(data.whatsappUrl));
+    return;
   }
 
   event.waitUntil(

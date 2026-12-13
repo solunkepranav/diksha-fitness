@@ -1554,3 +1554,39 @@ button:active,
 .seg-btn:active {
   transform: scale(0.985);
 }
+
+.hp-field {
+  position: absolute;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+.lead-consent-note {
+  margin: 0.65rem 0 0;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--ink-muted-light);
+}
+.form-error {
+  border: 1px solid #ffffff;
+  background: #1a1a1a;
+  color: #ffffff;
+  padding: 0.6rem 0.75rem;
+  font-size: 0.9rem;
+  margin: 0 0 0.75rem;
+}
+.form-error a {
+  color: #ffffff;
+  text-decoration: underline;
+}
+.lead-success-msg {
+  border: 1px solid #ffffff;
+  background: #ffffff;
+  color: #000000;
+  padding: 0.65rem 0.8rem;
+  font-size: 0.92rem;
+  font-weight: 600;
+  margin: 0 0 0.75rem;
+}

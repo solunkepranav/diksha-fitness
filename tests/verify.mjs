@@ -1755,6 +1755,227 @@ async function runTests() {
     assert.deepEqual(missing, [], `Frontend references unknown server API routes: ${missing.join(', ')}`);
   }
 
+  // 14. Leads intake, spam checks, instant email+push notifications, CSV escaping, retry & 403
+  {
+    const prevEnv = { ...process.env };
+    const leadDir = makeTempDir('diksha-leads-');
+    process.env.SEED_DEMO = '0';
+    process.env.ADMIN_EMAIL = 'coach@example.com';
+    process.env.ADMIN_PASSWORD = 'StrongAdminPassword!123';
+    process.env.DATA_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+    process.env.SITE_URL = 'https://diksha-fitness.vercel.app';
+
+    let emailCalls = [];
+    let pushCalls = [];
+    let forceNotifyFail = false;
+
+    const app = await createApp({
+      dataDir: leadDir,
+      disableScheduler: true,
+      cronSecret: 'test-cron-secret',
+      leadNotifyAdapters: {
+        sendEmail: async (msg) => {
+          if (forceNotifyFail) return { ok: false, error: 'Simulated email outage' };
+          emailCalls.push(msg);
+          return { ok: true };
+        },
+        sendPush: async (sub, payload) => {
+          if (forceNotifyFail) return { ok: false, error: 'Simulated push outage' };
+          pushCalls.push({ sub, payload });
+          return { ok: true };
+        },
+      },
+    });
+    await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
+    const { port } = app.server.address();
+    const base = `http://127.0.0.1:${port}`;
+
+    try {
+      // Login admin and subscribe a push endpoint so pushCalls fire too
+      const admLogin = await fetch(`${base}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'coach@example.com', password: 'StrongAdminPassword!123' }),
+      });
+      assert.equal(admLogin.status, 200);
+      const admCookies = extractCookies(admLogin.headers.getSetCookie());
+      const admSubRes = await fetch(`${base}/api/push/subscribe`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(admCookies), 'X-CSRF-Token': admCookies.diksha_csrf },
+        body: JSON.stringify({
+          endpoint: 'https://push.example.com/admin-dev',
+          keys: { p256dh: 'BOr7fakeKey1234567890', auth: 'authSecret123' },
+        }),
+      });
+      assert.equal(admSubRes.status, 201);
+
+      // Sign up a non-admin client to test 403 on every leads endpoint
+      const clSu = await fetch(`${base}/api/auth/signup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ quickSignup: true, name: 'Client User', email: 'client-lead@example.com', password: 'ClientPassword#1' }),
+      });
+      assert.equal(clSu.status, 201);
+      const clCookies = extractCookies(clSu.headers.getSetCookie());
+
+      // Invalid phone rejected (400)
+      for (const badPhone of ['12345', '5123456789', 'abcde98765']) {
+        const badRes = await fetch(`${base}/api/leads`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: 'Bad Phone', phone: badPhone }),
+        });
+        assert.equal(badRes.status, 400, `Expected 400 for invalid phone ${badPhone}`);
+      }
+
+      // Honeypot silently accepted (200) and creates nothing
+      const hpRes = await fetch(`${base}/api/leads`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Bot', phone: '9876543210', website: 'http://spam.example' }),
+      });
+      assert.equal(hpRes.status, 200);
+      assert.equal((await app.db.all('SELECT * FROM leads')).length, 0);
+      assert.equal(emailCalls.length, 0);
+
+      // Valid lead with HTML/script in name + formula-injection test later
+      const xssName = '<script>alert(1)</script> =CMD()';
+      const okRes = await fetch(`${base}/api/leads`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: xssName, phone: '0 98765-43210' }),
+      });
+      assert.equal(okRes.status, 201);
+      const okJson = await okRes.json();
+      assert.equal(okJson.message, 'Thanks, Diksha will contact you soon.');
+      const leadId = okJson.id;
+
+      // Email and push called exactly once; email escapes <script>; plain text included; notified_at set
+      assert.equal(emailCalls.length, 1);
+      assert.equal(pushCalls.length, 1);
+      assert.ok(emailCalls[0].text.includes('New callback request'));
+      assert.equal(emailCalls[0].html.includes('<script>'), false, 'Email HTML must escape <script>');
+      assert.ok(emailCalls[0].html.includes('&lt;script&gt;'));
+      assert.equal(pushCalls[0].payload.title, 'New callback request');
+      assert.ok(pushCalls[0].payload.actions.some((a) => a.action === 'call'));
+      assert.ok(pushCalls[0].payload.actions.some((a) => a.action === 'whatsapp'));
+      const savedLead = await app.db.get('SELECT * FROM leads WHERE id = ?', [leadId]);
+      assert.equal(savedLead.phone_normalized, '+919876543210');
+      assert.ok(savedLead.consent_at);
+      assert.ok(savedLead.notified_at);
+
+      // Duplicate phone within 24h creates only one row and one notification
+      const dupRes = await fetch(`${base}/api/leads`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Duplicate Attempt', phone: '+91 98765 43210' }),
+      });
+      assert.equal(dupRes.status, 200);
+      assert.equal((await dupRes.json()).message, 'Thanks, Diksha will contact you soon.');
+      assert.equal((await app.db.all('SELECT * FROM leads')).length, 1);
+      assert.equal(emailCalls.length, 1);
+      assert.equal(pushCalls.length, 1);
+
+      // Non-admin & logged-out get 403 on every leads endpoint
+      const leadEndpoints = [
+        ['GET', '/api/admin/leads'],
+        ['PATCH', `/api/admin/leads/${leadId}`],
+        ['DELETE', `/api/admin/leads/${leadId}`],
+        ['GET', '/api/admin/leads.csv'],
+        ['PUT', '/api/admin/lead-templates'],
+      ];
+      for (const [m, ep] of leadEndpoints) {
+        const unauthR = await fetch(`${base}${ep}`, { method: m });
+        assert.equal(unauthR.status, 403, `Logged-out ${m} ${ep} must be 403`);
+        const nonAdmR = await fetch(`${base}${ep}`, {
+          method: m,
+          headers: { Cookie: cookieHeader(clCookies), 'X-CSRF-Token': clCookies.diksha_csrf },
+        });
+        assert.equal(nonAdmR.status, 403, `Non-admin ${m} ${ep} must be 403`);
+      }
+
+      // /api/admin/clients no longer returns leads array
+      const clListRes = await (await fetch(`${base}/api/admin/clients`, { headers: { Cookie: cookieHeader(admCookies) } })).json();
+      assert.equal(clListRes.leads, undefined, '/api/admin/clients must not return unused leads array');
+
+      // Admin GET /api/admin/leads + auto-Contacted + manual note/status + CSV formula escaping
+      const leadsList = await (await fetch(`${base}/api/admin/leads`, { headers: { Cookie: cookieHeader(admCookies) } })).json();
+      assert.equal(leadsList.leads.length, 1);
+      assert.equal(leadsList.newCount, 1);
+
+      const autoRes = await fetch(`${base}/api/admin/leads/${leadId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(admCookies), 'X-CSRF-Token': admCookies.diksha_csrf },
+        body: JSON.stringify({ autoContacted: true }),
+      });
+      assert.equal(autoRes.status, 200);
+      const autoLead = (await autoRes.json()).lead;
+      assert.equal(autoLead.status, 'contacted');
+      assert.ok(autoLead.contacted_at);
+
+      const noteRes = await fetch(`${base}/api/admin/leads/${leadId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(admCookies), 'X-CSRF-Token': admCookies.diksha_csrf },
+        body: JSON.stringify({ status: 'booked', notes: '+1234=FORMULA' }),
+      });
+      assert.equal(noteRes.status, 200);
+      assert.equal((await noteRes.json()).lead.status, 'booked');
+
+      const csvRes = await fetch(`${base}/api/admin/leads.csv`, { headers: { Cookie: cookieHeader(admCookies) } });
+      assert.equal(csvRes.status, 200);
+      const csvText = await csvRes.text();
+      assert.ok(csvText.includes("'+1234=FORMULA"), 'CSV must escape cells starting with +/=/@/-');
+
+      // Notification failure does not block saving and is retried via cron
+      forceNotifyFail = true;
+      const failRes = await fetch(`${base}/api/leads`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Retry Lead', phone: '9123456789' }),
+      });
+      assert.equal(failRes.status, 201);
+      const failLeadId = (await failRes.json()).id;
+      const beforeRetry = await app.db.get('SELECT * FROM leads WHERE id = ?', [failLeadId]);
+      assert.equal(beforeRetry.notified_at, null);
+
+      forceNotifyFail = false;
+      const cronRes = await fetch(`${base}/api/cron/reminders`, { headers: { Authorization: 'Bearer test-cron-secret' } });
+      assert.equal(cronRes.status, 200);
+      const afterRetry = await app.db.get('SELECT * FROM leads WHERE id = ?', [failLeadId]);
+      assert.ok(afterRetry.notified_at, 'Expected retry via cron to set notified_at');
+
+      // Delete lead
+      const delRes = await fetch(`${base}/api/admin/leads/${leadId}`, {
+        method: 'DELETE',
+        headers: { Cookie: cookieHeader(admCookies), 'X-CSRF-Token': admCookies.diksha_csrf },
+      });
+      assert.equal(delRes.status, 200);
+      assert.equal(await app.db.get('SELECT * FROM leads WHERE id = ?', [leadId]), undefined);
+
+      // Rate limit returns 429 after 5 requests from same IP (we have 1 active lead remaining; send 4 more, 6th = 429)
+      for (const p of ['9222222221', '9222222222', '9222222223', '9222222224']) {
+        const r = await fetch(`${base}/api/leads`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: 'Rate Test', phone: p }),
+        });
+        assert.equal(r.status, 201);
+      }
+      const rlRes = await fetch(`${base}/api/leads`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Rate Test 6', phone: '9222222225' }),
+      });
+      assert.equal(rlRes.status, 429, 'Expected 429 after 5 leads from same IP in 1 hour');
+    } finally {
+      app.server.closeAllConnections?.();
+      app.server.close();
+      await app.db.close();
+      fs.rmSync(leadDir, { recursive: true, force: true });
+      process.env = prevEnv;
+    }
+  }
+
   console.log('ALL_PHASES_0_TO_7_TESTS_PASSED');
 }
 

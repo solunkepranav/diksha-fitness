@@ -1,5 +1,5 @@
 export const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-export const ASSET_VERSION = '7';
+export const ASSET_VERSION = '8';
 
 export const CLIENT_TAB_PATHS = {
   today: '/app',
@@ -178,7 +178,9 @@ export async function api(url, options = {}) {
   const res = await fetch(url, { ...options, method, headers, credentials: 'same-origin' });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || `Request failed (${res.status})`);
+    const err = new Error(data.error || `Request failed (${res.status})`);
+    err.status = res.status;
+    throw err;
   }
   return data;
 }

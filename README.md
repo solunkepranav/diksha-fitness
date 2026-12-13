@@ -18,8 +18,10 @@ Copy `.env.example` to `.env` and configure:
 - `DATA_ENCRYPTION_KEY`: **Required in production** — 32-byte key (64 hex chars or 44-char base64) for AES-256-GCM medical record encryption.
 - `ADMIN_EMAIL` / `ADMIN_PASSWORD`: **Required in production** (password min 10 chars). Admin account is bootstrapped on first boot.
 - `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT`: For Web Push reminders (generated automatically in local dev if unset).
-- `RESEND_API_KEY` / `EMAIL_FROM`: For email fallback reminders.
+- `RESEND_API_KEY` / `MAIL_FROM` (or `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`): For instant new-lead alerts to `ADMIN_EMAIL` and reminder emails. Note: on Resend's free tier without a verified domain, mail can only be sent to the account owner's own email, so sign up to Resend with the same address used as `ADMIN_EMAIL` until a domain is verified.
+- `SITE_URL`: Public URL of the app (e.g. `https://diksha-fitness.vercel.app`) used in lead email links and WhatsApp invite templates.
 - `TRAINER_WHATSAPP`: Optional trainer WhatsApp number using digits only with country code and no `+` sign (e.g., `919876543210`). When unset, WhatsApp buttons and the in-app `"Message Diksha"` link stay hidden; when set, links open `https://wa.me/<digits>?text=...` in a new tab.
+- `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET`: Optional Cloudflare Turnstile keys for callback form spam protection.
 - `SEED_DEMO=1`: Local development only — seeds sample demo stories tagged `SAMPLE STORY`. Leave unset (`0`) in production.
 
 Run locally:

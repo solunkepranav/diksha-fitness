@@ -14,8 +14,12 @@ async function runMigrations(db) {
     `);
     const rows = await db.all('SELECT name FROM schema_migrations');
     const applied = new Set(rows.map((r) => r.name));
-    const pgFile = '001_postgres.sql';
-    if (!applied.has(pgFile)) {
+    const pgFiles = fs
+      .readdirSync(MIGRATIONS_DIR)
+      .filter((f) => f.endsWith('.sql') && f.includes('postgres'))
+      .sort();
+    for (const pgFile of pgFiles) {
+      if (applied.has(pgFile)) continue;
       const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, pgFile), 'utf8');
       await db.transaction(async (tx) => {
         await tx.exec(sql);

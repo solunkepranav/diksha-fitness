@@ -1,4 +1,4 @@
-import { $, api, getCookie, showToast, state, syncHistory } from './core.js?v=7';
+import { $, api, getCookie, showToast, state, syncHistory } from './core.js?v=8';
 
 let authWired = false;
 

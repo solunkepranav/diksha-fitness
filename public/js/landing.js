@@ -7,9 +7,17 @@ import {
   openModalWithHistory,
   registerModalCloser,
   showToast,
-} from './core.js?v=7';
+} from './core.js?v=8';
 
 let landingWired = false;
+let trainerWaDigits = '';
+let turnstileSiteKey = '';
+let turnstileWidgetId = null;
+
+function isValidIndianMobile(raw) {
+  const cleaned = String(raw || '').replace(/[\s\-()]/g, '');
+  return /^(?:\+91|91|0)?[6-9]\d{9}$/.test(cleaned);
+}
 
 export function setMobileMenuOpen(open, { withHistory = true } = {}) {
   const sheet = $('#mobile-nav-sheet');
@@ -40,6 +48,27 @@ export async function loadPublicShowcase() {
     }
 
     const waDigits = String(data.trainerWhatsapp || '').replace(/[^\d]/g, '');
+    trainerWaDigits = waDigits;
+    turnstileSiteKey = String(data.turnstileSiteKey || '').trim();
+    if (turnstileSiteKey && !turnstileWidgetId) {
+      const box = $('#lead-turnstile-box');
+      if (box) {
+        box.classList.remove('hidden');
+        if (!document.getElementById('cf-turnstile-js')) {
+          const s = document.createElement('script');
+          s.id = 'cf-turnstile-js';
+          s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+          s.async = true;
+          s.defer = true;
+          s.onload = () => {
+            if (window.turnstile && box) {
+              turnstileWidgetId = window.turnstile.render(box, { sitekey: turnstileSiteKey, theme: 'dark' });
+            }
+          };
+          document.head.appendChild(s);
+        }
+      }
+    }
     [$('#whatsapp-cta-btn'), $('#mobile-sticky-wa')].forEach((el) => {
       if (!el) return;
       if (waDigits) {
@@ -131,19 +160,83 @@ export function initLanding({ onLogout }) {
 
   $('#lead-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    const errEl = $('#lead-form-error');
+    const okEl = $('#lead-form-success');
+    const submitBtn = $('#lead-submit-btn');
+    if (errEl) { errEl.textContent = ''; errEl.classList.add('hidden'); }
+    if (okEl) { okEl.textContent = ''; okEl.classList.add('hidden'); }
+
+    const name = ($('#lead-name')?.value || '').trim();
+    const phone = ($('#lead-phone')?.value || '').trim();
+    const website = $('#lead-website')?.value || '';
+
+    if (name.length < 2) {
+      if (errEl) {
+        errEl.textContent = 'Please enter your name.';
+        errEl.classList.remove('hidden');
+      }
+      $('#lead-name')?.focus();
+      return;
+    }
+
+    if (!isValidIndianMobile(phone)) {
+      if (errEl) {
+        errEl.textContent = 'Please enter a valid 10-digit Indian mobile number (e.g. +91 98765 43210).';
+        errEl.classList.remove('hidden');
+      }
+      $('#lead-phone')?.focus();
+      return;
+    }
+
+    const turnstileToken =
+      turnstileSiteKey && window.turnstile && turnstileWidgetId !== null
+        ? window.turnstile.getResponse(turnstileWidgetId) || ''
+        : '';
+
+    const prevText = submitBtn ? submitBtn.textContent : '';
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Sending...';
+    }
     try {
-      await api('/api/leads', {
+      const res = await api('/api/leads', {
         method: 'POST',
         body: JSON.stringify({
-          name: $('#lead-name').value,
-          phone: $('#lead-phone').value,
+          name,
+          phone,
+          website,
+          turnstileToken,
           goal: '',
         }),
       });
       e.target.reset();
-      showToast('Callback requested', 'Diksha received your number and will reach out shortly.');
+      if (turnstileSiteKey && window.turnstile && turnstileWidgetId !== null) {
+        window.turnstile.reset(turnstileWidgetId);
+      }
+      const msg = res?.message || 'Thanks, Diksha will contact you soon.';
+      if (okEl) {
+        okEl.textContent = msg;
+        okEl.classList.remove('hidden');
+      }
+      showToast('Callback requested', msg);
     } catch (err) {
-      showToast('Error', err.message);
+      if (errEl) {
+        if (err.status === 400 || err.status === 429) {
+          errEl.textContent = err.message;
+        } else if (trainerWaDigits) {
+          const waUrl = `https://wa.me/${trainerWaDigits}?text=${encodeURIComponent('Hi Diksha, I would like to book a training consultation.')}`;
+          errEl.innerHTML = `Something went wrong. Please try again or <a href="${escapeHtml(waUrl)}" target="_blank" rel="noopener">message us on WhatsApp</a>.`;
+        } else {
+          errEl.textContent = 'Something went wrong. Please try again.';
+        }
+        errEl.classList.remove('hidden');
+      }
+      showToast('Error', err.message || 'Something went wrong.');
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = prevText;
+      }
     }
   });
 }

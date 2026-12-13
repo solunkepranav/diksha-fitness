@@ -17,6 +17,8 @@ const {
   adminUpdateClientSchema,
   adminSessionPatchSchema,
   leadSchema,
+  adminLeadPatchSchema,
+  adminLeadTemplatesSchema,
   reminderPrefsSchema,
   pushSubscribeSchema,
   rescheduleRequestSchema,
@@ -38,6 +40,18 @@ const {
   leaveLeaderboard,
 } = require('./lib/gamification');
 const { buildClientWorkbookBuffer, buildClientsZipBuffer } = require('./lib/excel/exporter');
+const {
+  normalizeIndianPhone,
+  hashIp,
+  buildLeadsCsv,
+  getSiteUrl,
+  getWaTemplates,
+  saveWaTemplates,
+  getNotificationConfigStatus,
+  notifyTrainerOfLead,
+  retryPendingLeadNotifications,
+  verifyTurnstile,
+} = require('./lib/leads');
 const {
   writeAuditLog,
   createAuthSession,
@@ -239,6 +253,7 @@ async function createApp(dbOptions = {}) {
 
   async function runCronMaintenance(opts = {}) {
     const reminders = await evaluateDueReminders(db, new Date(), { quote: getDailyQuote(), windowMinutes: 10 });
+    await retryPendingLeadNotifications(db, dbOptions.leadNotifyAdapters || {}).catch(() => []);
     await markPastSessionsMissed(db);
     let weeklyAwards = [];
     const utcNow = new Date();
@@ -318,13 +333,75 @@ async function createApp(dbOptions = {}) {
             transformations: await getPublicShowcase(db),
             quote: getDailyQuote(),
             trainerWhatsapp: process.env.TRAINER_WHATSAPP || '',
+            turnstileSiteKey: process.env.TURNSTILE_SITE_KEY || '',
           });
         }
 
         if (req.method === 'POST' && pathname === '/api/leads') {
-          const data = parseWithSchema(leadSchema, await readBody(req));
-          await createLead(db, data);
-          return sendJson(res, 201, { ok: true });
+          const rawBody = await readBody(req);
+          const data = parseWithSchema(leadSchema, rawBody);
+
+          // Honeypot: silently accept-and-discard bots without saving or notifying
+          if (String(data.website || '').trim() || String(data.company || '').trim()) {
+            return sendJson(res, 200, { ok: true, message: 'Thanks, Diksha will contact you soon.' });
+          }
+
+          const norm = normalizeIndianPhone(data.phone);
+          if (!norm) {
+            return sendJson(res, 400, {
+              error: 'Please enter a valid 10-digit Indian mobile number (e.g. +91 98765 43210).',
+            });
+          }
+
+          const ts = await verifyTurnstile(data.turnstileToken, ip);
+          if (!ts.ok) {
+            return sendJson(res, 400, { error: ts.error });
+          }
+
+          const ipHash = hashIp(ip);
+          const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+          const ipCountRow = await db.get(
+            'SELECT COUNT(*) AS c FROM leads WHERE ip_hash = ? AND created_at >= ?',
+            [ipHash, oneHourAgo]
+          );
+          if (Number(ipCountRow?.c || 0) >= 5) {
+            return sendJson(res, 429, {
+              error: 'Too many callback requests from this connection. Please try again in an hour.',
+            });
+          }
+
+          const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+          const dup = await db.get(
+            'SELECT id FROM leads WHERE phone_normalized = ? AND created_at >= ? LIMIT 1',
+            [norm.e164, oneDayAgo]
+          );
+          if (dup) {
+            return sendJson(res, 200, {
+              ok: true,
+              deduplicated: true,
+              message: 'Thanks, Diksha will contact you soon.',
+            });
+          }
+
+          const lead = await createLead(db, {
+            name: data.name,
+            phone: norm.e164,
+            phoneNormalized: norm.e164,
+            goal: data.goal,
+            source: 'callback_form',
+            consentAt: new Date().toISOString(),
+            ipHash,
+          });
+
+          await notifyTrainerOfLead(db, lead, dbOptions.leadNotifyAdapters || {}).catch((err) => {
+            console.error('[Lead Notification Error]', err.message);
+          });
+
+          return sendJson(res, 201, {
+            ok: true,
+            id: lead.id,
+            message: 'Thanks, Diksha will contact you soon.',
+          });
         }
 
         if (req.method === 'POST' && pathname === '/api/rum') {
@@ -351,6 +428,10 @@ async function createApp(dbOptions = {}) {
             authRes.user.role === 'admin'
               ? { id: authRes.user.id, role: 'admin', name: authRes.user.name, email: authRes.user.email }
               : stripAdminOnlyFields(await getClientFull(db, authRes.user.id));
+
+          if (authRes.user.role === 'admin') {
+            await retryPendingLeadNotifications(db, dbOptions.leadNotifyAdapters || {}).catch(() => {});
+          }
 
           return sendJson(
             res,
@@ -443,7 +524,7 @@ async function createApp(dbOptions = {}) {
         }
 
         if (req.method === 'POST' && pathname === '/api/push/subscribe') {
-          if (!session || session.role !== 'client') return sendJson(res, 403, { error: 'Client access required' });
+          if (!session) return sendJson(res, 401, { error: 'Unauthorized' });
           const sub = parseWithSchema(pushSubscribeSchema, await readBody(req));
           await db.run(
             `INSERT INTO push_subscriptions (id, client_id, endpoint, p256dh, auth, created_at)
@@ -451,12 +532,14 @@ async function createApp(dbOptions = {}) {
              ON CONFLICT(endpoint) DO UPDATE SET client_id = excluded.client_id, p256dh = excluded.p256dh, auth = excluded.auth`,
             [`psub-${randomToken(6)}`, session.userId, sub.endpoint, sub.keys.p256dh, sub.keys.auth, new Date().toISOString()]
           );
-          await db.run('UPDATE reminder_preferences SET push_enabled = 1 WHERE client_id = ?', [session.userId]);
+          if (session.role === 'client') {
+            await db.run('UPDATE reminder_preferences SET push_enabled = 1 WHERE client_id = ?', [session.userId]);
+          }
           return sendJson(res, 201, { subscribed: true });
         }
 
         if (req.method === 'POST' && pathname === '/api/push/unsubscribe') {
-          if (!session || session.role !== 'client') return sendJson(res, 403, { error: 'Client access required' });
+          if (!session) return sendJson(res, 401, { error: 'Unauthorized' });
           const { endpoint } = await readBody(req);
           if (endpoint) {
             await db.run('DELETE FROM push_subscriptions WHERE client_id = ? AND endpoint = ?', [session.userId, endpoint]);
@@ -474,9 +557,93 @@ async function createApp(dbOptions = {}) {
 
           if (req.method === 'GET' && pathname === '/api/admin/clients') {
             const clients = await listAllClients(db);
-            const leads = await db.all('SELECT * FROM leads ORDER BY created_at DESC LIMIT 100');
             await writeAuditLog(db, { actorId: session.userId, actorRole: 'admin', action: 'ADMIN_LIST_CLIENTS', ip });
-            return sendJson(res, 200, { clients, leads });
+            return sendJson(res, 200, { clients });
+          }
+
+          if (req.method === 'GET' && pathname === '/api/admin/leads') {
+            const leads = await db.all('SELECT * FROM leads ORDER BY created_at DESC LIMIT 500');
+            const newCount = leads.filter((l) => (l.status || 'new') === 'new').length;
+            const templates = await getWaTemplates(db);
+            const notificationStatus = await getNotificationConfigStatus(db);
+            await writeAuditLog(db, { actorId: session.userId, actorRole: 'admin', action: 'ADMIN_VIEW_LEADS', ip });
+            return sendJson(res, 200, {
+              leads,
+              newCount,
+              templates,
+              notificationStatus,
+              siteUrl: getSiteUrl(),
+            });
+          }
+
+          if (req.method === 'GET' && pathname === '/api/admin/leads.csv') {
+            const leads = await db.all('SELECT * FROM leads ORDER BY created_at DESC LIMIT 5000');
+            const csv = buildLeadsCsv(leads);
+            await writeAuditLog(db, {
+              actorId: session.userId,
+              actorRole: 'admin',
+              action: 'ADMIN_EXPORT_LEADS_CSV',
+              meta: { count: leads.length },
+              ip,
+            });
+            const todayStr = new Date().toISOString().slice(0, 10);
+            res.writeHead(200, {
+              'Content-Type': 'text/csv; charset=utf-8',
+              'Content-Disposition': `attachment; filename="diksha-leads-${todayStr}.csv"`,
+              'Cache-Control': 'no-store',
+              ...securityHeaders(),
+            });
+            res.end(csv);
+            return;
+          }
+
+          if (req.method === 'PUT' && pathname === '/api/admin/lead-templates') {
+            const patch = parseWithSchema(adminLeadTemplatesSchema, await readBody(req));
+            const templates = await saveWaTemplates(db, patch);
+            return sendJson(res, 200, { templates });
+          }
+
+          const adminLeadMatch = pathname.match(/^\/api\/admin\/leads\/([^/]+)$/);
+          if (adminLeadMatch && req.method === 'PATCH') {
+            const leadId = decodeURIComponent(adminLeadMatch[1]);
+            const existing = await db.get('SELECT * FROM leads WHERE id = ?', [leadId]);
+            if (!existing) return sendJson(res, 404, { error: 'Lead not found' });
+            const patch = parseWithSchema(adminLeadPatchSchema, await readBody(req));
+            const now = new Date().toISOString();
+            let nextStatus = patch.status || existing.status || 'new';
+            let nextContactedAt = existing.contacted_at || null;
+            if (patch.autoContacted) {
+              if ((existing.status || 'new') === 'new') {
+                nextStatus = 'contacted';
+              }
+              if (!nextContactedAt) {
+                nextContactedAt = now;
+              }
+            } else if (patch.contacted === true && !nextContactedAt) {
+              nextContactedAt = now;
+            }
+            const nextNotes = patch.notes !== undefined ? patch.notes : (existing.notes || '');
+            await db.run(
+              'UPDATE leads SET status = ?, notes = ?, contacted_at = ? WHERE id = ?',
+              [nextStatus, nextNotes, nextContactedAt, leadId]
+            );
+            const updated = await db.get('SELECT * FROM leads WHERE id = ?', [leadId]);
+            return sendJson(res, 200, { lead: updated });
+          }
+
+          if (adminLeadMatch && req.method === 'DELETE') {
+            const leadId = decodeURIComponent(adminLeadMatch[1]);
+            const existing = await db.get('SELECT id, name FROM leads WHERE id = ?', [leadId]);
+            if (!existing) return sendJson(res, 404, { error: 'Lead not found' });
+            await db.run('DELETE FROM leads WHERE id = ?', [leadId]);
+            await writeAuditLog(db, {
+              actorId: session.userId,
+              actorRole: 'admin',
+              action: 'ADMIN_DELETE_LEAD',
+              meta: { leadId, name: existing.name },
+              ip,
+            });
+            return sendJson(res, 200, { deleted: true });
           }
 
           if (req.method === 'GET' && pathname === '/api/admin/audit') {

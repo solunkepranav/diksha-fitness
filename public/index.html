@@ -8,8 +8,8 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/icons/icon-192.svg" />
   <link rel="preload" as="font" type="font/woff2" href="/fonts/plus-jakarta-sans-latin.woff2" crossorigin />
-  <script src="/js/route-hint.js?v=7"></script>
-  <link rel="stylesheet" href="/styles.css?v=7" />
+  <script src="/js/route-hint.js?v=8"></script>
+  <link rel="stylesheet" href="/styles.css?v=8" />
 </head>
 <body>
   <!-- Persistent Top Navigation -->
@@ -195,18 +195,23 @@
           </div>
         </div>
 
-        <form id="lead-form" class="callback-card">
+        <form id="lead-form" class="callback-card" novalidate>
           <h3>Request a callback</h3>
           <p class="muted-light">Leave your name and phone number. Diksha will message or call you back.</p>
+          <input type="text" id="lead-website" name="website" autocomplete="off" tabindex="-1" aria-hidden="true" class="hp-field" />
           <div class="field">
             <label for="lead-name">Your name</label>
             <input type="text" id="lead-name" autocomplete="name" required placeholder="e.g. Riya Patel" />
           </div>
           <div class="field">
             <label for="lead-phone">Phone / WhatsApp</label>
-            <input type="tel" id="lead-phone" inputmode="tel" autocomplete="tel" required placeholder="+91 98..." />
+            <input type="tel" id="lead-phone" inputmode="tel" autocomplete="tel" required placeholder="+91 98765 43210" />
           </div>
-          <button type="submit" class="btn-solid-light full-width">Request callback</button>
+          <div id="lead-turnstile-box" class="hidden" style="margin-bottom:0.75rem;"></div>
+          <p id="lead-form-error" class="form-error hidden" aria-live="polite"></p>
+          <p id="lead-form-success" class="lead-success-msg hidden" aria-live="polite"></p>
+          <button type="submit" id="lead-submit-btn" class="btn-solid-light full-width">Request callback</button>
+          <p class="lead-consent-note">By submitting, you agree Diksha may call or WhatsApp you on this number.</p>
         </form>
       </div>
     </section>
@@ -652,6 +657,15 @@
         </div>
       </div>
 
+      <div class="ad-top-tabs" role="tablist" aria-label="Admin sections">
+        <button type="button" role="tab" class="seg-btn active" id="ad-tab-clients" data-ad-tab="clients" aria-selected="true">Clients</button>
+        <button type="button" role="tab" class="seg-btn" id="ad-tab-leads" data-ad-tab="leads" aria-selected="false">
+          Leads <span id="ad-leads-badge" class="ad-tab-badge hidden">0</span>
+        </button>
+        <button type="button" role="tab" class="seg-btn" id="ad-tab-settings" data-ad-tab="settings" aria-selected="false">Settings</button>
+      </div>
+
+      <div id="ad-panel-clients">
       <!-- Today's Sessions & Verification Queue -->
       <div class="card-panel" style="margin-bottom: 1.25rem;">
         <div class="panel-head">
@@ -789,8 +803,101 @@
           <div id="ad-reminder-log-list" class="med-summary-grid"></div>
         </div>
       </div>
+      </div>
+
+      <div id="ad-panel-leads" class="hidden">
+        <div id="ad-leads-alert-banner" class="ad-alert-banner hidden" role="status">
+          New leads are saved here but you won’t be alerted. Set up email or push.
+        </div>
+
+        <div class="card-panel">
+          <div class="panel-head">
+            <div>
+              <h3>Callback Leads</h3>
+            </div>
+            <div class="ad-leads-toolbar">
+              <input type="search" id="ad-leads-search" class="search-input" placeholder="Search name or phone..." />
+              <button type="button" class="btn-solid-sm" id="ad-export-leads-csv">Export CSV</button>
+            </div>
+          </div>
+
+          <div class="ad-lead-filters" id="ad-lead-filters" role="group" aria-label="Filter leads by status">
+            <button type="button" class="seg-btn active" data-lead-filter="all">All</button>
+            <button type="button" class="seg-btn" data-lead-filter="new">New</button>
+            <button type="button" class="seg-btn" data-lead-filter="contacted">Contacted</button>
+            <button type="button" class="seg-btn" data-lead-filter="booked">Booked</button>
+            <button type="button" class="seg-btn" data-lead-filter="not_interested">Not interested</button>
+          </div>
+
+          <div id="ad-leads-list" class="ad-leads-list"></div>
+        </div>
+      </div>
+
+      <div id="ad-panel-settings" class="hidden">
+        <div id="ad-settings-alert-banner" class="ad-alert-banner hidden" role="status">
+          New leads are saved here but you won’t be alerted. Set up email or push.
+        </div>
+
+        <div class="card-panel" style="margin-bottom: 1.25rem;">
+          <div class="panel-head">
+            <h3>Lead Alert Channels</h3>
+            <button type="button" class="btn-solid-sm" id="ad-enable-push-btn">Enable Push on This Device</button>
+          </div>
+          <p id="ad-notif-status-summary" class="muted-text"></p>
+        </div>
+
+        <div class="card-panel">
+          <div class="panel-head">
+            <h3>WhatsApp Message Templates</h3>
+          </div>
+          <p class="muted-text" style="margin-bottom: 1rem;">
+            Available placeholders: <code>{name}</code> and <code>{site_url}</code>.
+          </p>
+          <form id="ad-wa-templates-form" class="ad-tpl-form">
+            <div class="field">
+              <label for="tpl-first-en">First contact (English)</label>
+              <textarea id="tpl-first-en" rows="3"></textarea>
+            </div>
+            <div class="field">
+              <label for="tpl-first-hi">First contact (Hindi)</label>
+              <textarea id="tpl-first-hi" rows="3"></textarea>
+            </div>
+            <div class="field">
+              <label for="tpl-first-mr">First contact (Marathi)</label>
+              <textarea id="tpl-first-mr" rows="3"></textarea>
+            </div>
+            <div class="field">
+              <label for="tpl-no-answer">No answer follow-up</label>
+              <textarea id="tpl-no-answer" rows="3"></textarea>
+            </div>
+            <div class="field">
+              <label for="tpl-invite-join">Invite to join</label>
+              <textarea id="tpl-invite-join" rows="3"></textarea>
+            </div>
+            <button type="submit" class="btn-solid-lg">Save Templates</button>
+          </form>
+        </div>
+      </div>
     </section>
   </main>
+
+  <!-- Lead Delete Confirmation Sheet -->
+  <div id="ad-lead-delete-modal" class="modal-overlay bottom-sheet hidden" role="dialog" aria-modal="true" aria-labelledby="ad-lead-delete-title">
+    <div class="modal-card compact sheet-card">
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <div class="modal-head">
+        <div>
+          <h3 id="ad-lead-delete-title">Delete callback lead?</h3>
+        </div>
+        <button class="modal-close" type="button" id="ad-lead-delete-close" aria-label="Close">&times;</button>
+      </div>
+      <p id="ad-lead-delete-desc" class="muted-text" style="margin-bottom: 1.25rem;"></p>
+      <div style="display:flex; gap:0.75rem;">
+        <button type="button" class="btn-outline full-width" id="ad-lead-delete-cancel">Cancel</button>
+        <button type="button" class="btn-solid-lg full-width" id="ad-lead-delete-confirm">Delete lead</button>
+      </div>
+    </div>
+  </div>
 
   <!-- Reminder Settings Sheet Modal -->
   <div class="modal-backdrop hidden" id="reminder-sheet-modal" role="dialog" aria-modal="true" aria-labelledby="rem-sheet-title">
@@ -1069,7 +1176,7 @@
     </div>
   </footer>
 
-  <script type="module" src="/motion.js?v=7"></script>
-  <script type="module" src="/app.js?v=7"></script>
+  <script type="module" src="/motion.js?v=8"></script>
+  <script type="module" src="/app.js?v=8"></script>
 </body>
 </html>

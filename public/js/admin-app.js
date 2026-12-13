@@ -1,7 +1,303 @@
-import { $, $$, WEEKDAYS, api, escapeHtml, showToast, state } from './core.js?v=7';
-import { renderWeightChart } from './weight-chart.js?v=7';
+import {
+  $,
+  $$,
+  WEEKDAYS,
+  api,
+  closeModalDomOnly,
+  closeModalWithHistory,
+  escapeHtml,
+  openModalWithHistory,
+  registerModalCloser,
+  showToast,
+  state,
+} from './core.js?v=8';
+import { renderWeightChart } from './weight-chart.js?v=8';
 
 let adminWired = false;
+let adminLeads = [];
+let adminLeadFilter = 'all';
+let adminLeadSearch = '';
+let adminLeadTemplates = {};
+let adminLeadSiteUrl = window.location.origin;
+let adminNotifStatus = { anyConfigured: true };
+let pendingDeleteLeadId = null;
+
+function formatRelativeTime(iso) {
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return '';
+  const diffSec = Math.max(0, Math.round((Date.now() - dt.getTime()) / 1000));
+  if (diffSec < 60) return 'just now';
+  if (diffSec < 3600) {
+    const m = Math.floor(diffSec / 60);
+    return `${m} ${m === 1 ? 'minute' : 'minutes'} ago`;
+  }
+  if (diffSec < 86400) {
+    const h = Math.floor(diffSec / 3600);
+    return `${h} ${h === 1 ? 'hour' : 'hours'} ago`;
+  }
+  const d = Math.floor(diffSec / 86400);
+  return `${d} ${d === 1 ? 'day' : 'days'} ago`;
+}
+
+function formatExactIST(iso) {
+  try {
+    return new Intl.DateTimeFormat('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    }).format(new Date(iso));
+  } catch {
+    return String(iso || '');
+  }
+}
+
+function getLeadLangPref() {
+  try {
+    return localStorage.getItem('diksha_lead_wa_lang') || 'en';
+  } catch {
+    return 'en';
+  }
+}
+
+function setLeadLangPref(lang) {
+  try {
+    localStorage.setItem('diksha_lead_wa_lang', lang);
+  } catch {}
+}
+
+function buildLeadMessage(tplKind, lang, lead) {
+  const key = tplKind === 'first_contact' ? `first_contact_${lang || 'en'}` : tplKind;
+  const tpl = adminLeadTemplates[key] || adminLeadTemplates.first_contact_en || '';
+  return tpl
+    .replace(/\{name\}/g, String(lead.name || ''))
+    .replace(/\{site_url\}/g, String(adminLeadSiteUrl || window.location.origin));
+}
+
+function buildLeadWaUrl(lead, msg) {
+  const digits = String(lead.phone_normalized || lead.phone || '').replace(/[^\d]/g, '');
+  return `https://wa.me/${digits}?text=${encodeURIComponent(msg)}`;
+}
+
+export function setAdminTab(tabName) {
+  const valid = ['clients', 'leads', 'settings'].includes(tabName) ? tabName : 'clients';
+  $$('[data-ad-tab]').forEach((btn) => {
+    const active = btn.dataset.adTab === valid;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  $('#ad-panel-clients')?.classList.toggle('hidden', valid !== 'clients');
+  $('#ad-panel-leads')?.classList.toggle('hidden', valid !== 'leads');
+  $('#ad-panel-settings')?.classList.toggle('hidden', valid !== 'settings');
+}
+
+function updateLeadAlertBanners() {
+  const showWarn = adminNotifStatus && adminNotifStatus.anyConfigured === false;
+  $('#ad-leads-alert-banner')?.classList.toggle('hidden', !showWarn);
+  $('#ad-settings-alert-banner')?.classList.toggle('hidden', !showWarn);
+
+  const badge = $('#ad-leads-badge');
+  const newCount = adminLeads.filter((l) => (l.status || 'new') === 'new').length;
+  if (badge) {
+    badge.textContent = String(newCount);
+    badge.classList.toggle('hidden', newCount <= 0);
+  }
+
+  const summary = $('#ad-notif-status-summary');
+  if (summary) {
+    const parts = [];
+    parts.push(`Email: ${adminNotifStatus?.emailConfigured ? 'Configured' : 'Not configured'}`);
+    parts.push(`Web Push: ${adminNotifStatus?.pushConfigured ? 'Active on device' : 'Not subscribed'}`);
+    summary.textContent = parts.join(' · ');
+  }
+}
+
+export async function loadAdminLeads() {
+  try {
+    const data = await api('/api/admin/leads');
+    adminLeads = data.leads || [];
+    adminLeadTemplates = data.templates || {};
+    adminLeadSiteUrl = data.siteUrl || window.location.origin;
+    adminNotifStatus = data.notificationStatus || { anyConfigured: false };
+    updateLeadAlertBanners();
+    renderAdminLeads();
+    renderAdminSettingsTemplates();
+  } catch (err) {
+    showToast('ERROR', err.message);
+  }
+}
+
+function renderAdminSettingsTemplates() {
+  if ($('#tpl-first-en')) $('#tpl-first-en').value = adminLeadTemplates.first_contact_en || '';
+  if ($('#tpl-first-hi')) $('#tpl-first-hi').value = adminLeadTemplates.first_contact_hi || '';
+  if ($('#tpl-first-mr')) $('#tpl-first-mr').value = adminLeadTemplates.first_contact_mr || '';
+  if ($('#tpl-no-answer')) $('#tpl-no-answer').value = adminLeadTemplates.no_answer || '';
+  if ($('#tpl-invite-join')) $('#tpl-invite-join').value = adminLeadTemplates.invite_join || '';
+}
+
+async function markLeadAutoContacted(leadId) {
+  try {
+    const res = await api(`/api/admin/leads/${encodeURIComponent(leadId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ autoContacted: true }),
+    });
+    const idx = adminLeads.findIndex((l) => l.id === leadId);
+    if (idx >= 0 && res.lead) adminLeads[idx] = res.lead;
+    updateLeadAlertBanners();
+    renderAdminLeads();
+  } catch {}
+}
+
+export function renderAdminLeads() {
+  const list = $('#ad-leads-list');
+  if (!list) return;
+  const q = adminLeadSearch.trim().toLowerCase();
+  const filtered = adminLeads.filter((l) => {
+    const st = l.status || 'new';
+    if (adminLeadFilter !== 'all' && st !== adminLeadFilter) return false;
+    if (!q) return true;
+    const hay = `${l.name || ''} ${l.phone_normalized || l.phone || ''} ${l.notes || ''}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  if (!filtered.length) {
+    list.innerHTML = '<p class="muted-text">No callback leads match this filter.</p>';
+    return;
+  }
+
+  const savedLang = getLeadLangPref();
+  list.innerHTML = '';
+
+  for (const lead of filtered) {
+    const phoneE164 = lead.phone_normalized || lead.phone || '';
+    const status = lead.status || 'new';
+    const relTime = formatRelativeTime(lead.created_at);
+    const exactTime = formatExactIST(lead.created_at);
+
+    const card = document.createElement('article');
+    card.className = 'lead-card';
+    card.dataset.leadId = lead.id;
+
+    const firstMsg = buildLeadMessage('first_contact', savedLang, lead);
+    const inviteMsg = buildLeadMessage('invite_join', savedLang, lead);
+
+    card.innerHTML = `
+      <div class="lead-card-head">
+        <div>
+          <h4 class="lead-card-name">${escapeHtml(lead.name)}</h4>
+          <div class="lead-card-phone">${escapeHtml(phoneE164)}</div>
+          <button type="button" class="lead-time-btn" data-exact="${escapeHtml(exactTime)}" data-rel="${escapeHtml(relTime)}">${escapeHtml(relTime)}</button>
+        </div>
+        <span class="lead-status-chip ${status === 'new' ? 'is-new' : ''}">${escapeHtml(status.replace('_', ' '))}</span>
+      </div>
+      <div class="lead-tpl-bar">
+        <select class="lead-tpl-select" aria-label="WhatsApp template">
+          <option value="first_contact">First contact</option>
+          <option value="no_answer">No answer follow-up</option>
+          <option value="invite_join">Invite to join</option>
+        </select>
+        <select class="lead-lang-select" aria-label="Message language">
+          <option value="en" ${savedLang === 'en' ? 'selected' : ''}>English</option>
+          <option value="hi" ${savedLang === 'hi' ? 'selected' : ''}>Hindi</option>
+          <option value="mr" ${savedLang === 'mr' ? 'selected' : ''}>Marathi</option>
+        </select>
+      </div>
+      <div class="lead-actions-grid">
+        <a class="lead-action-btn primary lead-call-btn" href="tel:${escapeHtml(phoneE164)}">Call</a>
+        <a class="lead-action-btn primary lead-wa-btn" href="${escapeHtml(buildLeadWaUrl(lead, firstMsg))}" target="_blank" rel="noopener">WhatsApp</a>
+        <button type="button" class="lead-action-btn lead-copy-btn">Copy number</button>
+        <button type="button" class="lead-action-btn lead-invite-btn">Invite to join</button>
+      </div>
+      <div class="lead-controls-row">
+        <select class="lead-status-select" aria-label="Lead status">
+          <option value="new" ${status === 'new' ? 'selected' : ''}>New</option>
+          <option value="contacted" ${status === 'contacted' ? 'selected' : ''}>Contacted</option>
+          <option value="booked" ${status === 'booked' ? 'selected' : ''}>Booked</option>
+          <option value="not_interested" ${status === 'not_interested' ? 'selected' : ''}>Not interested</option>
+        </select>
+        <input type="text" class="lead-note-input" placeholder="Private note..." value="${escapeHtml(lead.notes || '')}" />
+        <button type="button" class="btn-solid-sm lead-note-save-btn">Save</button>
+        <button type="button" class="lead-action-btn lead-delete-btn">Delete</button>
+      </div>
+    `;
+
+    const timeBtn = $('.lead-time-btn', card);
+    timeBtn?.addEventListener('click', () => {
+      const showingExact = timeBtn.dataset.showing === 'exact';
+      timeBtn.textContent = showingExact ? timeBtn.dataset.rel : `${timeBtn.dataset.exact} (IST)`;
+      timeBtn.dataset.showing = showingExact ? 'rel' : 'exact';
+    });
+
+    const tplSelect = $('.lead-tpl-select', card);
+    const langSelect = $('.lead-lang-select', card);
+    const waBtn = $('.lead-wa-btn', card);
+    const refreshWaHref = () => {
+      const lang = langSelect.value;
+      setLeadLangPref(lang);
+      const msg = buildLeadMessage(tplSelect.value, lang, lead);
+      waBtn.href = buildLeadWaUrl(lead, msg);
+    };
+    tplSelect?.addEventListener('change', refreshWaHref);
+    langSelect?.addEventListener('change', refreshWaHref);
+
+    $('.lead-call-btn', card)?.addEventListener('click', () => {
+      markLeadAutoContacted(lead.id);
+    });
+    waBtn?.addEventListener('click', () => {
+      markLeadAutoContacted(lead.id);
+    });
+
+    $('.lead-copy-btn', card)?.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(phoneE164);
+        showToast('COPIED', phoneE164);
+      } catch {
+        showToast('PHONE', phoneE164);
+      }
+    });
+
+    $('.lead-invite-btn', card)?.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(inviteMsg);
+        showToast('INVITE COPIED', 'Copied invite message with /join link.');
+      } catch {
+        window.open(buildLeadWaUrl(lead, inviteMsg), '_blank', 'noopener');
+      }
+    });
+
+    const statusSelect = $('.lead-status-select', card);
+    const noteInput = $('.lead-note-input', card);
+    const saveLeadPatch = async () => {
+      try {
+        const res = await api(`/api/admin/leads/${encodeURIComponent(lead.id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            status: statusSelect.value,
+            notes: noteInput.value,
+            contacted: statusSelect.value === 'contacted' || statusSelect.value === 'booked',
+          }),
+        });
+        const idx = adminLeads.findIndex((l) => l.id === lead.id);
+        if (idx >= 0 && res.lead) adminLeads[idx] = res.lead;
+        updateLeadAlertBanners();
+        renderAdminLeads();
+        showToast('LEAD UPDATED', `${lead.name} saved.`);
+      } catch (err) {
+        showToast('ERROR', err.message);
+      }
+    };
+    statusSelect?.addEventListener('change', saveLeadPatch);
+    $('.lead-note-save-btn', card)?.addEventListener('click', saveLeadPatch);
+
+    $('.lead-delete-btn', card)?.addEventListener('click', () => {
+      pendingDeleteLeadId = lead.id;
+      const desc = $('#ad-lead-delete-desc');
+      if (desc) desc.textContent = `Delete callback request from ${lead.name} (${phoneE164})?`;
+      openModalWithHistory('ad-lead-delete-modal');
+    });
+
+    list.appendChild(card);
+  }
+}
 
 async function downloadBinaryEndpoint(url, fallbackFilename, triggerBtn) {
   const prevText = triggerBtn ? triggerBtn.textContent : '';
@@ -479,6 +775,101 @@ export function initAdminApp() {
       if (idx >= 0) state.adminClients[idx] = res.client;
       renderAdminDashboard();
       showToast('PLAN & SESSIONS UPDATED', `Regenerated 8 weeks of sessions for ${selected.medical?.name}.`);
+    } catch (err) {
+      showToast('ERROR', err.message);
+    }
+  });
+
+  // Admin top tabs (Clients / Leads / Settings)
+  $$('[data-ad-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const tab = btn.dataset.adTab;
+      setAdminTab(tab);
+      if (tab === 'leads' || tab === 'settings') {
+        loadAdminLeads();
+      }
+    });
+  });
+
+  $('#ad-leads-search')?.addEventListener('input', (e) => {
+    adminLeadSearch = e.target.value || '';
+    renderAdminLeads();
+  });
+
+  $$('#ad-lead-filters [data-lead-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      adminLeadFilter = btn.dataset.leadFilter || 'all';
+      $$('#ad-lead-filters [data-lead-filter]').forEach((b) => {
+        b.classList.toggle('active', b === btn);
+      });
+      renderAdminLeads();
+    });
+  });
+
+  $('#ad-export-leads-csv')?.addEventListener('click', async (ev) => {
+    const today = new Date().toISOString().slice(0, 10);
+    await downloadBinaryEndpoint('/api/admin/leads.csv', `diksha-leads-${today}.csv`, ev.currentTarget);
+  });
+
+  $('#ad-wa-templates-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const res = await api('/api/admin/lead-templates', {
+        method: 'PUT',
+        body: JSON.stringify({
+          first_contact_en: $('#tpl-first-en')?.value || '',
+          first_contact_hi: $('#tpl-first-hi')?.value || '',
+          first_contact_mr: $('#tpl-first-mr')?.value || '',
+          no_answer: $('#tpl-no-answer')?.value || '',
+          invite_join: $('#tpl-invite-join')?.value || '',
+        }),
+      });
+      adminLeadTemplates = res.templates || adminLeadTemplates;
+      renderAdminLeads();
+      showToast('TEMPLATES SAVED', 'WhatsApp callback templates updated.');
+    } catch (err) {
+      showToast('ERROR', err.message);
+    }
+  });
+
+  $('#ad-enable-push-btn')?.addEventListener('click', async () => {
+    try {
+      if (!('Notification' in window) || !('serviceWorker' in navigator)) {
+        throw new Error('Web Push is not supported on this browser.');
+      }
+      const perm = await Notification.requestPermission();
+      if (perm !== 'granted') throw new Error('Notification permission denied.');
+      const { publicKey } = await api('/api/push/vapid-public-key');
+      if (!publicKey) throw new Error('VAPID public key is not configured on the server.');
+      const reg = await navigator.serviceWorker.ready;
+      const padding = '='.repeat((4 - (publicKey.length % 4)) % 4);
+      const b64 = (publicKey + padding).replace(/-/g, '+').replace(/_/g, '/');
+      const rawData = window.atob(b64);
+      const appKey = new Uint8Array(rawData.length);
+      for (let i = 0; i < rawData.length; i++) appKey[i] = rawData.charCodeAt(i);
+      const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: appKey });
+      await api('/api/push/subscribe', { method: 'POST', body: JSON.stringify(sub.toJSON()) });
+      await loadAdminLeads();
+      showToast('PUSH ENABLED', 'You will receive instant alerts for new leads.');
+    } catch (err) {
+      showToast('PUSH ERROR', err.message);
+    }
+  });
+
+  registerModalCloser('ad-lead-delete-modal', () => closeModalDomOnly('ad-lead-delete-modal'));
+  $('#ad-lead-delete-close')?.addEventListener('click', () => closeModalWithHistory('ad-lead-delete-modal'));
+  $('#ad-lead-delete-cancel')?.addEventListener('click', () => closeModalWithHistory('ad-lead-delete-modal'));
+  $('#ad-lead-delete-confirm')?.addEventListener('click', async () => {
+    if (!pendingDeleteLeadId) return;
+    const id = pendingDeleteLeadId;
+    pendingDeleteLeadId = null;
+    try {
+      await api(`/api/admin/leads/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      adminLeads = adminLeads.filter((l) => l.id !== id);
+      closeModalWithHistory('ad-lead-delete-modal');
+      updateLeadAlertBanners();
+      renderAdminLeads();
+      showToast('LEAD DELETED', 'Removed callback lead.');
     } catch (err) {
       showToast('ERROR', err.message);
     }
