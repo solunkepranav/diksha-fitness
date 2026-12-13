@@ -1031,18 +1031,17 @@
   </main>
 
   <!-- Lead Delete Confirmation Sheet -->
-  <div id="ad-lead-delete-modal" class="modal-overlay bottom-sheet hidden" role="dialog" aria-modal="true" aria-labelledby="ad-lead-delete-title">
-    <div class="modal-card compact sheet-card">
-      <div class="sheet-handle" aria-hidden="true"></div>
+  <div id="ad-lead-delete-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ad-lead-delete-title">
+    <div class="modal-card light-modal">
       <div class="modal-head">
         <div>
           <h3 id="ad-lead-delete-title">Delete callback lead?</h3>
         </div>
-        <button class="modal-close" type="button" id="ad-lead-delete-close" aria-label="Close">&times;</button>
+        <button class="icon-close dark-close" type="button" id="ad-lead-delete-close" aria-label="Close">&times;</button>
       </div>
       <p id="ad-lead-delete-desc" class="muted-text" style="margin-bottom: 1.25rem;"></p>
       <div style="display:flex; gap:0.75rem;">
-        <button type="button" class="btn-outline full-width" id="ad-lead-delete-cancel">Cancel</button>
+        <button type="button" class="btn-outline-lg full-width" id="ad-lead-delete-cancel">Cancel</button>
         <button type="button" class="btn-solid-lg full-width" id="ad-lead-delete-confirm">Delete lead</button>
       </div>
     </div>

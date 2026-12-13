@@ -1127,6 +1127,9 @@ export function initAdminApp() {
   });
 
   registerModalCloser('ad-lead-delete-modal', () => closeModalDomOnly('ad-lead-delete-modal'));
+  $('#ad-lead-delete-modal')?.addEventListener('click', (e) => {
+    if (e.target.id === 'ad-lead-delete-modal') closeModalWithHistory('ad-lead-delete-modal');
+  });
   $('#ad-lead-delete-close')?.addEventListener('click', () => closeModalWithHistory('ad-lead-delete-modal'));
   $('#ad-lead-delete-cancel')?.addEventListener('click', () => closeModalWithHistory('ad-lead-delete-modal'));
   $('#ad-lead-delete-confirm')?.addEventListener('click', async () => {

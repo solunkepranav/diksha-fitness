@@ -476,6 +476,17 @@ async function run() {
         },
         expectedNorm
       );
+
+      // Delete lead via visible confirmation modal -> removes card
+      await leadCard.locator('.lead-delete-btn').click();
+      await lPage.waitForSelector('#ad-lead-delete-modal:not(.hidden)');
+      assert.equal(await lPage.locator('#ad-lead-delete-confirm').isVisible(), true, `[${devName}] Delete confirm modal must be visible in viewport`);
+      await Promise.all([
+        lPage.waitForResponse((r) => r.url().includes('/api/admin/leads/') && r.request().method() === 'DELETE'),
+        lPage.click('#ad-lead-delete-confirm'),
+      ]);
+      await lPage.waitForSelector('#ad-lead-delete-modal.hidden', { state: 'hidden' });
+      assert.equal(await lPage.locator('.lead-card', { hasText: expectedNorm }).count(), 0, `[${devName}] Deleted lead must be removed`);
       await lCtx.close();
     }
 
