@@ -670,7 +670,8 @@ async function runTests() {
       await evaluateDueReminders(app.db, new Date(morningUtc.getTime() + 60 * 1000), mockAdapters);
       assert.equal(sentCalls.length, 1);
 
-      // Pre-session (60 min before start)
+      // Pre-session (60 min before start) only fires when pre_session_enabled = 1
+      await app.db.run('UPDATE reminder_preferences SET pre_session_enabled = 1 WHERE client_id = ?', [client.id]);
       const preUtc = new Date(new Date(firstSess.startsAt).getTime() - 60 * 60 * 1000);
       await evaluateDueReminders(app.db, preUtc, mockAdapters);
       assert.equal(sentCalls.length, 2);
@@ -1297,7 +1298,7 @@ async function runTests() {
       app.db.prepare('DELETE FROM sessions WHERE client_id IN (?, ?)').run(u1.user.id, u2.user.id);
       const utcSent = [];
       const utcDay = getUserLocalDate('UTC');
-      app.db.prepare('UPDATE reminder_preferences SET rest_day_nudge = 1 WHERE client_id IN (?, ?)').run(u1.user.id, u2.user.id);
+      app.db.prepare("UPDATE reminder_preferences SET rest_day_nudge = 1, channel = 'email', email_enabled = 1 WHERE client_id IN (?, ?)").run(u1.user.id, u2.user.id);
       const sevenAmUtc = new Date(`${utcDay}T07:00:00.000Z`);
       await evaluateDueReminders(app.db, sevenAmUtc, {
         quote: { text: 'Focus' },
@@ -1624,9 +1625,11 @@ async function runTests() {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(istCookies), 'X-CSRF-Token': istCookies.diksha_csrf },
         body: JSON.stringify({
+          channel: 'email',
           pushEnabled: false,
           emailEnabled: true,
           morningTime: '07:00',
+          preSessionEnabled: true,
           preSessionMin: 60,
           restDayNudge: false,
           streakNudge: false,
@@ -1972,6 +1975,307 @@ async function runTests() {
       app.server.close();
       await app.db.close();
       fs.rmSync(leadDir, { recursive: true, force: true });
+      process.env = prevEnv;
+    }
+  }
+
+  // 15. One-channel reminder policy, silent-failure prevention, & WhatsApp Cloud API (mocked)
+  {
+    const prevEnv = { ...process.env };
+    const waDir = makeTempDir('diksha-wa-');
+    process.env.SEED_DEMO = '0';
+    process.env.ADMIN_EMAIL = 'coach@example.com';
+    process.env.ADMIN_PASSWORD = 'StrongAdminPassword!123';
+    process.env.DATA_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+    process.env.WHATSAPP_TOKEN = 'test-wa-token';
+    process.env.WHATSAPP_PHONE_NUMBER_ID = '100200300400';
+    process.env.WHATSAPP_VERIFY_TOKEN = 'wa-verify-xyz';
+    process.env.WHATSAPP_APP_SECRET = 'wa-app-secret-123';
+    process.env.SITE_URL = 'https://diksha-fitness.vercel.app';
+    delete process.env.RESEND_API_KEY;
+    delete process.env.EMAIL_FROM;
+
+    const { sendTemplate, buildTemplatePayload, verifyWhatsAppSignature } = require('../lib/channels/whatsapp');
+    const { sendReminderEmail } = require('../lib/reminders/email');
+
+    // A. Email silent-failure fix: missing RESEND_API_KEY or EMAIL_FROM returns not_configured (never simulated:true)
+    const uncfgEmail = await sendReminderEmail({ to: 'x@example.com', title: 'Hi', body: 'Body', clipUrl: '/app' });
+    assert.equal(uncfgEmail.ok, false);
+    assert.equal(uncfgEmail.reason, 'not_configured');
+
+    // B. WhatsApp template payload shape & mocked Graph API (rate limit retry + invalid number error)
+    const tplPayload = buildTemplatePayload({
+      to: '919876543210',
+      template: 'session_reminder_v1',
+      language: 'en',
+      params: ['Riya', 'Upper Strength', '07:00 AM'],
+      buttonUrlSuffix: 'tok123.sig',
+    });
+    assert.equal(tplPayload.type, 'template');
+    assert.equal(tplPayload.to, '919876543210');
+    assert.equal(tplPayload.template.name, 'session_reminder_v1');
+    assert.equal(tplPayload.template.components[0].parameters.length, 3);
+    assert.equal(tplPayload.template.components[1].sub_type, 'url');
+    assert.equal(tplPayload.template.components[1].parameters[0].text, 'tok123.sig');
+
+    let graphAttempts = 0;
+    const retryRes = await sendTemplate(
+      { to: '+91 98765-43210', template: 'session_pre_v1', language: 'en', params: ['Riya', 'Cardio', '1 hour'] },
+      {
+        retryDelayMs: 5,
+        fetch: async () => {
+          graphAttempts += 1;
+          if (graphAttempts === 1) {
+            return new Response(JSON.stringify({ error: { code: 130429, message: 'Rate limited' } }), { status: 429 });
+          }
+          return new Response(JSON.stringify({ messages: [{ id: 'wamid.HBgMRETRY1' }] }), { status: 200 });
+        },
+      }
+    );
+    assert.equal(retryRes.ok, true);
+    assert.equal(graphAttempts, 2);
+    assert.equal(retryRes.messageId, 'wamid.HBgMRETRY1');
+
+    const blockedRes = await sendTemplate(
+      { to: '+91 9876543210', template: 'session_pre_v1', language: 'en', params: ['A', 'B', '1 hour'] },
+      {
+        retryDelayMs: 1,
+        fetch: async () => new Response(JSON.stringify({ error: { code: 131021, message: 'User blocked' } }), { status: 400 }),
+      }
+    );
+    assert.equal(blockedRes.ok, false);
+    assert.equal(blockedRes.reason, 'user_blocked');
+    assert.equal(blockedRes.code, 131021);
+
+    let stopConfirmCount = 0;
+    const app = await createApp({
+      dataDir: waDir,
+      disableScheduler: true,
+      waStopSender: async () => {
+        stopConfirmCount += 1;
+        return { ok: true };
+      },
+    });
+    await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
+    const { port } = app.server.address();
+    const base = `http://127.0.0.1:${port}`;
+
+    try {
+      // C. Default client preferences: email_enabled=0, pre_session_enabled=0, channel='push'
+      const su = await fetch(`${base}/api/auth/signup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          quickSignup: true,
+          name: 'Asha Rao',
+          email: 'asha.wa@example.com',
+          password: 'AshaPassword#2026',
+          timezone: 'Asia/Kolkata',
+        }),
+      });
+      assert.equal(su.status, 201);
+      const suJson = await su.json();
+      const cid = suJson.user.id;
+      const cookies = extractCookies(su.headers.getSetCookie());
+      assert.equal(suJson.user.reminderPreferences.emailEnabled, false, 'Email must be OFF by default');
+      assert.equal(suJson.user.reminderPreferences.preSessionEnabled, false, 'Pre-session must be OFF by default');
+
+      // Switch to email while unconfigured -> must log status='failed', NEVER 'sent', and allow retry!
+      await fetch(`${base}/api/clients/${cid}/reminder-preferences`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(cookies), 'X-CSRF-Token': cookies.diksha_csrf },
+        body: JSON.stringify({ channel: 'email', morningTime: '07:00' }),
+      });
+
+      const sessId = `sess-wa-${Date.now()}`;
+      app.db.prepare('DELETE FROM sessions WHERE client_id = ?').run(cid);
+      app.db.prepare(
+        `INSERT INTO sessions (id, client_id, title, starts_at, duration_min, status, plan_json, location, created_at)
+         VALUES (?, ?, 'Lower Strength', '2026-12-15T13:00:00.000Z', 45, 'scheduled', '{}', 'Studio', ?)`
+      ).run(sessId, cid, new Date().toISOString());
+
+      const uncfgTick = await evaluateDueReminders(app.db, new Date('2026-12-15T01:30:00.000Z'));
+      assert.ok(uncfgTick.some((x) => x.clientId === cid && x.sent === false));
+      const failLog = await app.db.get("SELECT * FROM reminder_log WHERE client_id = ? AND session_id = ?", [cid, sessId]);
+      assert.equal(failLog.status, 'failed');
+
+      // On normal session day with pre_session_enabled=0 and rest_day_nudge=0, only 1 morning reminder sends (even with mockEmail)
+      let emailCount = 0;
+      const okTick = await evaluateDueReminders(app.db, new Date('2026-12-15T01:30:00.000Z'), {
+        sendEmail: async () => { emailCount += 1; return { ok: true, messageId: 'em-1' }; },
+      });
+      assert.ok(okTick.some((x) => x.clientId === cid && x.kind === 'session_morning' && x.sent === true));
+      const preSkipTick = await evaluateDueReminders(app.db, new Date('2026-12-15T12:00:00.000Z'), {
+        sendEmail: async () => { emailCount += 1; return { ok: true }; },
+      });
+      assert.equal(preSkipTick.some((x) => x.clientId === cid && x.kind === 'session_pre'), false);
+      assert.equal(emailCount, 1, 'Expected retry to succeed and exactly 1 reminder on normal session day');
+
+      // D. Fallback ONLY for session_morning and ONLY after a confirmed delivery failure (not just no subscription)
+      const sessFbId = `sess-fb-${Date.now()}`;
+      app.db.prepare(
+        `INSERT INTO sessions (id, client_id, title, starts_at, duration_min, status, plan_json, location, created_at)
+         VALUES (?, ?, 'Morning Mobility', '2026-12-16T13:00:00.000Z', 45, 'scheduled', '{}', 'Studio', ?)`
+      ).run(sessFbId, cid, new Date().toISOString());
+      await fetch(`${base}/api/clients/${cid}/reminder-preferences`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(cookies), 'X-CSRF-Token': cookies.diksha_csrf },
+        body: JSON.stringify({ channel: 'push', emailEnabled: true, morningTime: '07:00' }),
+      });
+
+      // No push subscription -> skipped, NO email fallback!
+      let fbEmails = 0;
+      const noSubTick = await evaluateDueReminders(app.db, new Date('2026-12-16T01:30:00.000Z'), {
+        sendEmail: async () => { fbEmails += 1; return { ok: true }; },
+      });
+      assert.equal(fbEmails, 0, 'Must NOT fall back to email just because push has no subscription');
+      assert.ok(noSubTick.some((x) => x.clientId === cid && x.skipped === 'no_subscription'));
+
+      // Add a push subscription that fails delivery -> NOW session_morning falls back to email!
+      await app.db.run(
+        'INSERT INTO push_subscriptions (id, client_id, endpoint, p256dh, auth, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        ['psub-fail-1', cid, 'https://push.example.com/fail', 'key1234567890', 'auth123', new Date().toISOString()]
+      );
+      const failPushTick = await evaluateDueReminders(app.db, new Date('2026-12-16T01:30:00.000Z'), {
+        sendPush: async () => ({ ok: false, gone: false, error: 'Push transport failed' }),
+        sendEmail: async () => { fbEmails += 1; return { ok: true }; },
+      });
+      assert.equal(fbEmails, 1, 'Expected fallback to email after confirmed push delivery failure');
+      assert.ok(failPushTick.some((x) => x.clientId === cid && x.channel === 'email' && x.fallbackFrom === 'push'));
+
+      // E. WhatsApp opt-in enforcement + never rest-day/streak + no duplicate + webhook signature/statuses/buttons/STOP
+      const sessWaId = `sess-wautil-${Date.now()}`;
+      app.db.prepare("UPDATE sessions SET status = 'completed' WHERE client_id = ?").run(cid);
+      app.db.prepare(
+        `INSERT INTO sessions (id, client_id, title, starts_at, duration_min, status, plan_json, location, created_at)
+         VALUES (?, ?, 'Core & Kettlebell', '2026-12-17T13:00:00.000Z', 45, 'scheduled', '{}', 'Studio', ?)`
+      ).run(sessWaId, cid, new Date().toISOString());
+
+      // Set channel='whatsapp' WITHOUT opt-in -> must NOT send!
+      await fetch(`${base}/api/clients/${cid}/reminder-preferences`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(cookies), 'X-CSRF-Token': cookies.diksha_csrf },
+        body: JSON.stringify({ channel: 'whatsapp', whatsappOptIn: false, whatsappNumber: '+91 98765 00001' }),
+      });
+      let waSentCount = 0;
+      const noOptRes = await evaluateDueReminders(app.db, new Date('2026-12-17T01:30:00.000Z'), {
+        sendWhatsApp: async () => { waSentCount += 1; return { ok: true, messageId: 'wamid.NO' }; },
+      });
+      assert.equal(waSentCount, 0, 'Must never send WhatsApp without opt-in');
+      assert.ok(noOptRes.some((x) => x.clientId === cid && x.skipped === 'no_opt_in'));
+
+      // Opt-in -> sends once, dedupes on 2nd tick, and rest-day never goes to WhatsApp
+      await fetch(`${base}/api/clients/${cid}/reminder-preferences`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(cookies), 'X-CSRF-Token': cookies.diksha_csrf },
+        body: JSON.stringify({ channel: 'whatsapp', whatsappOptIn: true, whatsappNumber: '+91 98765 00001', restDayNudge: true }),
+      });
+      const waOk1 = await evaluateDueReminders(app.db, new Date('2026-12-17T01:30:00.000Z'), {
+        sendWhatsApp: async () => { waSentCount += 1; return { ok: true, messageId: 'wamid.SESSION1' }; },
+      });
+      const waOk2 = await evaluateDueReminders(app.db, new Date('2026-12-17T01:35:00.000Z'), {
+        sendWhatsApp: async () => { waSentCount += 1; return { ok: true, messageId: 'wamid.SESSION1_DUP' }; },
+      });
+      assert.equal(waSentCount, 1);
+      assert.ok(waOk1.some((x) => x.clientId === cid && x.channel === 'whatsapp' && x.sent === true));
+      assert.ok(waOk2.some((x) => x.clientId === cid && x.skipped === 'deduped'));
+
+      // Rest day on 2026-12-18: must NOT send on WhatsApp even when rest_day_nudge=1
+      await evaluateDueReminders(app.db, new Date('2026-12-18T01:30:00.000Z'), {
+        sendWhatsApp: async () => { waSentCount += 1; return { ok: true }; },
+      });
+      assert.equal(waSentCount, 1, 'Rest-day nudges must never go on WhatsApp');
+
+      // Webhook GET handshake
+      const whChallenge = await fetch(`${base}/api/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=wa-verify-xyz&hub.challenge=CHALLENGE_OK`);
+      assert.equal(whChallenge.status, 200);
+      assert.equal(await whChallenge.text(), 'CHALLENGE_OK');
+      const whBad = await fetch(`${base}/api/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=wrong&hub.challenge=NO`);
+      assert.equal(whBad.status, 403);
+
+      // Webhook POST signature check (invalid -> 403, valid -> 200 + updates status to delivered + I'll be there -> confirmed_at)
+      const signPayload = (obj) => {
+        const raw = JSON.stringify(obj);
+        const sig = 'sha256=' + require('node:crypto').createHmac('sha256', 'wa-app-secret-123').update(raw).digest('hex');
+        return { raw, sig };
+      };
+      const badPost = await fetch(`${base}/api/webhooks/whatsapp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Hub-Signature-256': 'sha256=deadbeef' },
+        body: JSON.stringify({ entry: [] }),
+      });
+      assert.equal(badPost.status, 403);
+
+      const statusEvent = signPayload({
+        entry: [{
+          changes: [{
+            value: {
+              statuses: [{ id: 'wamid.SESSION1', status: 'delivered' }],
+              messages: [{ from: '919876500001', button: { text: "I'll be there" } }],
+            },
+          }],
+        }],
+      });
+      const goodPost = await fetch(`${base}/api/webhooks/whatsapp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Hub-Signature-256': statusEvent.sig },
+        body: statusEvent.raw,
+      });
+      assert.equal(goodPost.status, 200);
+      const updatedLog = await app.db.get("SELECT status FROM reminder_log WHERE provider_message_id = 'wamid.SESSION1'");
+      assert.equal(updatedLog.status, 'delivered');
+      const confirmedSess = await app.db.get('SELECT confirmed_at FROM sessions WHERE id = ?', [sessWaId]);
+      assert.ok(confirmedSess.confirmed_at, "I'll be there must set confirmed_at");
+
+      // Webhook Need to reschedule -> sets reschedule_requested_at
+      const reschedEvent = signPayload({
+        entry: [{ changes: [{ value: { messages: [{ from: '919876500001', button: { text: 'Need to reschedule' } }] } }] }],
+      });
+      await fetch(`${base}/api/webhooks/whatsapp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Hub-Signature-256': reschedEvent.sig },
+        body: reschedEvent.raw,
+      });
+      const reschedSess = await app.db.get('SELECT reschedule_requested_at FROM sessions WHERE id = ?', [sessWaId]);
+      assert.ok(reschedSess.reschedule_requested_at);
+
+      // Webhook STOP -> sets whatsapp_opt_out_at, disables channel, confirms once even if sent twice
+      const stopEvent = signPayload({
+        entry: [{ changes: [{ value: { messages: [{ from: '919876500001', text: { body: 'STOP' } }] } }] }],
+      });
+      await fetch(`${base}/api/webhooks/whatsapp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Hub-Signature-256': stopEvent.sig },
+        body: stopEvent.raw,
+      });
+      await fetch(`${base}/api/webhooks/whatsapp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Hub-Signature-256': stopEvent.sig },
+        body: stopEvent.raw,
+      });
+      const optOutRow = await app.db.get('SELECT whatsapp_opt_out_at, channel FROM reminder_preferences WHERE client_id = ?', [cid]);
+      assert.ok(optOutRow.whatsapp_opt_out_at);
+      assert.equal(optOutRow.channel, 'none');
+      assert.equal(stopConfirmCount, 1, 'STOP confirmation must be sent once');
+
+      // Admin delivery health endpoint
+      const admLogin = await fetch(`${base}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'coach@example.com', password: 'StrongAdminPassword!123' }),
+      });
+      const admCookies = extractCookies(admLogin.headers.getSetCookie());
+      const healthRes = await (await fetch(`${base}/api/admin/delivery-health`, {
+        headers: { Cookie: cookieHeader(admCookies) },
+      })).json();
+      assert.equal(healthRes.whatsappConfigured, true);
+      assert.equal(healthRes.emailConfigured, false);
+      assert.ok(Array.isArray(healthRes.weeklyCounts));
+    } finally {
+      app.server.closeAllConnections?.();
+      app.server.close();
+      await app.db.close();
+      fs.rmSync(waDir, { recursive: true, force: true });
       process.env = prevEnv;
     }
   }

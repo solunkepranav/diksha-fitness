@@ -788,9 +788,13 @@
 
         <!-- Tab 4: Reminder Log & Ad-hoc Nudge -->
         <div class="inspector-pane hidden" id="ins-pane-reminders">
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:1rem; flex-wrap:wrap; margin-bottom:1rem;">
-            <p class="muted-text" style="margin:0;">Quiet reminder delivery log and manual coach nudge.</p>
-            <div style="display:flex; gap:0.5rem; align-items:center;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:1rem; flex-wrap:wrap; margin-bottom:0.75rem;">
+            <div>
+              <p class="muted-text" style="margin:0;">Channel &amp; last 10 reminders (with delivery status).</p>
+              <div id="ad-client-channel-info" class="mono-label dark" style="margin-top:0.25rem;"></div>
+            </div>
+            <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
+              <button type="button" class="btn-outline-sm" id="ad-send-test-reminder-btn">Send test reminder to this client</button>
               <select id="ad-nudge-kind" style="border:1px solid #000; padding:0.5rem;">
                 <option value="session_morning">Session Morning Reminder</option>
                 <option value="session_pre">Pre-Session Reminder</option>
@@ -836,6 +840,15 @@
       <div id="ad-panel-settings" class="hidden">
         <div id="ad-settings-alert-banner" class="ad-alert-banner hidden" role="status">
           New leads are saved here but you won’t be alerted. Set up email or push.
+        </div>
+        <div id="ad-reminders-health-banner" class="ad-alert-banner hidden" role="status"></div>
+
+        <div class="card-panel" style="margin-bottom: 1.25rem;" id="ad-delivery-health-card">
+          <div class="panel-head">
+            <h3>Reminder Delivery Health</h3>
+          </div>
+          <div id="ad-delivery-health-grid" class="med-summary-grid" style="margin-bottom: 0.9rem;"></div>
+          <div id="ad-weekly-sent-list" class="med-summary-grid"></div>
         </div>
 
         <div class="card-panel" style="margin-bottom: 1.25rem;">
@@ -910,13 +923,18 @@
         <button type="button" class="icon-close dark-close" id="close-reminder-sheet" aria-label="Close reminder settings">&times;</button>
       </div>
       <form id="reminder-prefs-form" class="rem-sheet-form">
-        <label class="consent-check">
-          <input type="checkbox" id="rem-push-enabled" />
-          <span>Web Push notifications (lock-screen alerts with one-tap clip link)</span>
-        </label>
-        <label class="consent-check">
-          <input type="checkbox" id="rem-email-enabled" />
-          <span>Email fallback if push is off</span>
+        <div class="field">
+          <label for="rem-channel">Reminder channel (one channel per client)</label>
+          <select id="rem-channel">
+            <option value="whatsapp">WhatsApp</option>
+            <option value="push">App notification</option>
+            <option value="email">Email</option>
+            <option value="none">None</option>
+          </select>
+        </div>
+        <label class="consent-check hidden" id="rem-whatsapp-optin-row">
+          <input type="checkbox" id="rem-whatsapp-optin" />
+          <span>Send my session reminders on WhatsApp to <strong id="rem-wa-number-label">+91</strong></span>
         </label>
         <div class="form-grid-3">
           <div class="field">
@@ -941,12 +959,16 @@
           </div>
         </div>
         <label class="consent-check">
+          <input type="checkbox" id="rem-pre-enabled" />
+          <span>Also send 1 hour before session (off by default)</span>
+        </label>
+        <label class="consent-check">
           <input type="checkbox" id="rem-rest-nudge" />
-          <span>Rest-day 12-min mobility clip at morning time</span>
+          <span>Rest-day 12-min mobility clip at morning time (App / Email only)</span>
         </label>
         <label class="consent-check">
           <input type="checkbox" id="rem-streak-nudge" />
-          <span>8 PM streak-save nudge (only when streak &ge; 3 &amp; nothing logged)</span>
+          <span>8 PM streak-save nudge (only when streak &ge; 3 &amp; nothing logged; App / Email only)</span>
         </label>
 
         <div id="ios-pwa-guide" class="ios-guide hidden">
@@ -1121,6 +1143,12 @@
             <input type="checkbox" id="ob-consent-public" />
             <span>
               Optional: allow my milestone progress (first name &amp; initial only) to appear in Client Results.
+            </span>
+          </label>
+          <label class="consent-check hidden" id="ob-consent-whatsapp-row">
+            <input type="checkbox" id="ob-consent-whatsapp" />
+            <span>
+              Send my session reminders on WhatsApp to <strong id="ob-wa-number-label">+91</strong>
             </span>
           </label>
         </div>

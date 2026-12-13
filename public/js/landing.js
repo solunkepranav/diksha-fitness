@@ -49,6 +49,7 @@ export async function loadPublicShowcase() {
 
     const waDigits = String(data.trainerWhatsapp || '').replace(/[^\d]/g, '');
     trainerWaDigits = waDigits;
+    window.__dikshaWaRemindersAvailable = Boolean(data.whatsappRemindersAvailable);
     turnstileSiteKey = String(data.turnstileSiteKey || '').trim();
     if (turnstileSiteKey && !turnstileWidgetId) {
       const box = $('#lead-turnstile-box');

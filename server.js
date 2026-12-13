@@ -27,8 +27,16 @@ const {
   challengeCreateSchema,
 } = require('./lib/validation');
 const { getPublicVapidKey } = require('./lib/reminders/push');
+const { isEmailRemindersConfigured } = require('./lib/reminders/email');
 const { buildSessionsIcs } = require('./lib/reminders/ics');
 const { evaluateDueReminders, sendReminderToClient } = require('./lib/reminders/scheduler');
+const {
+  getWhatsAppConfig,
+  isWhatsAppConfigured,
+  normalizeToWhatsAppDigits,
+  sendStopConfirmation,
+  verifyWhatsAppSignature,
+} = require('./lib/channels/whatsapp');
 const {
   markClipWatched,
   closeWeeklyGoals,
@@ -183,6 +191,32 @@ function sendJson(res, status, data, extraHeaders = {}) {
   res.end(JSON.stringify(data));
 }
 
+function readRawBody(req) {
+  if (req.body !== undefined) {
+    if (Buffer.isBuffer(req.body)) return Promise.resolve(req.body);
+    if (typeof req.body === 'string') return Promise.resolve(Buffer.from(req.body, 'utf8'));
+    if (typeof req.body === 'object' && req.body !== null) return Promise.resolve(Buffer.from(JSON.stringify(req.body), 'utf8'));
+    return Promise.resolve(Buffer.alloc(0));
+  }
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > 1024 * 1024) {
+        const err = new Error('Payload too large');
+        err.status = 413;
+        reject(err);
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
 function readBody(req) {
   try {
     if (req.body !== undefined) {
@@ -298,6 +332,7 @@ async function createApp(dbOptions = {}) {
           '/api/auth/verify-email',
           '/api/leads',
           '/api/rum',
+          '/api/webhooks/whatsapp',
         ].includes(pathname);
 
         if (session && isMutating && !csrfExempt) {
@@ -334,7 +369,121 @@ async function createApp(dbOptions = {}) {
             quote: getDailyQuote(),
             trainerWhatsapp: process.env.TRAINER_WHATSAPP || '',
             turnstileSiteKey: process.env.TURNSTILE_SITE_KEY || '',
+            whatsappRemindersAvailable: isWhatsAppConfigured(),
           });
+        }
+
+        if (pathname === '/api/webhooks/whatsapp') {
+          const waCfg = getWhatsAppConfig();
+          if (req.method === 'GET') {
+            const mode = urlObj.searchParams.get('hub.mode');
+            const token = urlObj.searchParams.get('hub.verify_token');
+            const challenge = urlObj.searchParams.get('hub.challenge') || '';
+            if (mode === 'subscribe' && waCfg.verifyToken && token === waCfg.verifyToken) {
+              res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', ...securityHeaders() });
+              res.end(challenge);
+              return;
+            }
+            return sendJson(res, 403, { error: 'Forbidden' });
+          }
+
+          if (req.method === 'POST') {
+            const rawBuf = await readRawBody(req);
+            const sigHeader = req.headers['x-hub-signature-256'];
+            if (!verifyWhatsAppSignature(rawBuf, sigHeader, waCfg.appSecret)) {
+              return sendJson(res, 403, { error: 'Invalid webhook signature' });
+            }
+            let payload = {};
+            try {
+              payload = rawBuf.length ? JSON.parse(rawBuf.toString('utf8')) : {};
+            } catch {
+              return sendJson(res, 400, { error: 'Invalid JSON' });
+            }
+
+            const entries = Array.isArray(payload.entry) ? payload.entry : [];
+            for (const entry of entries) {
+              const changes = Array.isArray(entry.changes) ? entry.changes : [];
+              for (const change of changes) {
+                const val = change.value || {};
+                // 1. Delivery statuses
+                for (const st of Array.isArray(val.statuses) ? val.statuses : []) {
+                  const msgId = String(st.id || '').trim();
+                  const statusVal = String(st.status || '').toLowerCase();
+                  if (!msgId || !['sent', 'delivered', 'read', 'failed'].includes(statusVal)) continue;
+                  const errText =
+                    statusVal === 'failed'
+                      ? (st.errors || []).map((e) => `${e.code || ''} ${e.title || e.message || ''}`.trim()).join('; ')
+                      : '';
+                  await db.run(
+                    'UPDATE reminder_log SET status = ?, error = COALESCE(NULLIF(?, \'\'), error) WHERE provider_message_id = ?',
+                    [statusVal, errText, msgId]
+                  );
+                }
+
+                // 2. Incoming messages / Quick reply button taps / STOP
+                for (const msg of Array.isArray(val.messages) ? val.messages : []) {
+                  const fromDigits = normalizeToWhatsAppDigits(msg.from || '');
+                  if (!fromDigits) continue;
+                  const pref = await db.get(
+                    `SELECT rp.client_id, rp.whatsapp_opt_out_at, rp.channel, u.name
+                     FROM reminder_preferences rp
+                     JOIN users u ON u.id = rp.client_id
+                     WHERE rp.whatsapp_number = ? OR rp.whatsapp_number = ?`,
+                    [`+${fromDigits}`, fromDigits]
+                  );
+                  if (!pref) continue;
+
+                  const btnText = String(msg.button?.text || msg.interactive?.button_reply?.title || '').trim();
+                  const bodyText = String(msg.text?.body || '').trim();
+                  const replyNorm = (btnText || bodyText).toLowerCase();
+                  const nowIso = new Date().toISOString();
+
+                  if (replyNorm === 'stop' || replyNorm === 'unsubscribe') {
+                    if (!pref.whatsapp_opt_out_at) {
+                      await db.run(
+                        `UPDATE reminder_preferences
+                         SET whatsapp_opt_out_at = ?, channel = CASE WHEN channel = 'whatsapp' THEN 'none' ELSE channel END
+                         WHERE client_id = ?`,
+                        [nowIso, pref.client_id]
+                      );
+                      const stopSender = dbOptions.waStopSender || sendStopConfirmation;
+                      await stopSender({ to: fromDigits }).catch(() => {});
+                    }
+                    continue;
+                  }
+
+                  const nextSess = await db.get(
+                    "SELECT * FROM sessions WHERE client_id = ? AND status = 'scheduled' ORDER BY starts_at ASC LIMIT 1",
+                    [pref.client_id]
+                  );
+                  if (!nextSess) continue;
+
+                  if (replyNorm.includes("i'll be there") || replyNorm.includes('be there')) {
+                    await db.run('UPDATE sessions SET confirmed_at = ? WHERE id = ?', [nowIso, nextSess.id]);
+                  } else if (replyNorm.includes('reschedule')) {
+                    if (!nextSess.reschedule_requested_at) {
+                      await db.run(
+                        'UPDATE sessions SET reschedule_requested_at = ?, reschedule_note = ? WHERE id = ?',
+                        [nowIso, 'Requested via WhatsApp quick reply', nextSess.id]
+                      );
+                      await writeAuditLog(db, {
+                        actorId: pref.client_id,
+                        actorRole: 'client',
+                        action: 'WHATSAPP_RESCHEDULE_REQUEST',
+                        targetClientId: pref.client_id,
+                        meta: { sessionId: nextSess.id, from: fromDigits },
+                        ip,
+                      });
+                    }
+                  } else if (replyNorm === 'not now') {
+                    await db.run('UPDATE sessions SET missed_dismissed_at = ? WHERE id = ?', [nowIso, nextSess.id]);
+                  }
+                }
+              }
+            }
+
+            return sendJson(res, 200, { ok: true });
+          }
         }
 
         if (req.method === 'POST' && pathname === '/api/leads') {
@@ -785,10 +934,73 @@ async function createApp(dbOptions = {}) {
           if (adminRemMatch && req.method === 'GET') {
             const clientId = decodeURIComponent(adminRemMatch[1]);
             const logs = await db.all(
-              'SELECT * FROM reminder_log WHERE client_id = ? ORDER BY sent_at DESC LIMIT 50',
+              'SELECT * FROM reminder_log WHERE client_id = ? ORDER BY sent_at DESC LIMIT 10',
               [clientId]
             );
             return sendJson(res, 200, { reminders: logs });
+          }
+
+          if (req.method === 'GET' && pathname === '/api/admin/delivery-health') {
+            const emailCfg = isEmailRemindersConfigured();
+            const waCfg = isWhatsAppConfigured();
+            const vapidConfigured = Boolean(getPublicVapidKey());
+            const lastSuccess = await db.get(
+              "SELECT sent_at, channel FROM reminder_log WHERE status IN ('sent', 'delivered', 'read') ORDER BY sent_at DESC LIMIT 1"
+            );
+            const lastErr = await db.get(
+              "SELECT sent_at, channel, error FROM reminder_log WHERE status = 'failed' AND error <> '' ORDER BY sent_at DESC LIMIT 1"
+            );
+            const weekAgoIso = new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString();
+            const weeklyCounts = await db.all(
+              `SELECT u.id AS client_id, u.name, COUNT(rl.id) AS sent_count
+               FROM users u
+               LEFT JOIN reminder_log rl
+                 ON rl.client_id = u.id
+                AND rl.sent_at >= ?
+                AND rl.status IN ('sent', 'delivered', 'read')
+               WHERE u.role = 'client'
+               GROUP BY u.id, u.name
+               ORDER BY sent_count DESC, u.name ASC`,
+              [weekAgoIso]
+            );
+            return sendJson(res, 200, {
+              emailConfigured: emailCfg.configured,
+              emailReason: emailCfg.reason,
+              pushConfigured: vapidConfigured,
+              whatsappConfigured: waCfg,
+              lastSuccessAt: lastSuccess?.sent_at || null,
+              lastSuccessChannel: lastSuccess?.channel || null,
+              lastErrorAt: lastErr?.sent_at || null,
+              lastError: lastErr?.error || null,
+              weeklyCounts,
+            });
+          }
+
+          const adminTestRemMatch = pathname.match(/^\/api\/admin\/clients\/([^/]+)\/test-reminder$/);
+          if (adminTestRemMatch && req.method === 'POST') {
+            const clientId = decodeURIComponent(adminTestRemMatch[1]);
+            const oneHourAgo = new Date(Date.now() - 3600 * 1000).toISOString();
+            const recentCount = await db.get(
+              "SELECT COUNT(*) AS c FROM audit_log WHERE action = 'ADMIN_TEST_REMINDER' AND target_client_id = ? AND created_at >= ?",
+              [clientId, oneHourAgo]
+            );
+            if (Number(recentCount?.c || 0) >= 5) {
+              return sendJson(res, 429, { error: 'Test reminder rate limit reached (max 5/hour per client).' });
+            }
+            const result = await sendReminderToClient(db, clientId, 'session_morning', {
+              quote: getDailyQuote(),
+              ...(dbOptions.reminderAdapters || {}),
+            });
+            if (!result) return sendJson(res, 404, { error: 'Client not found' });
+            await writeAuditLog(db, {
+              actorId: session.userId,
+              actorRole: 'admin',
+              action: 'ADMIN_TEST_REMINDER',
+              targetClientId: clientId,
+              meta: { result },
+              ip,
+            });
+            return sendJson(res, 200, result);
           }
 
           const adminNudgeMatch = pathname.match(/^\/api\/admin\/clients\/([^/]+)\/nudge$/);
@@ -943,14 +1155,43 @@ async function createApp(dbOptions = {}) {
             const prefs = parseWithSchema(reminderPrefsSchema, await readBody(req));
             const fields = [];
             const vals = [];
+            if (prefs.channel !== undefined) {
+              fields.push('channel = ?');
+              vals.push(prefs.channel);
+              if (prefs.pushEnabled === undefined) {
+                fields.push('push_enabled = ?');
+                vals.push(prefs.channel === 'push' ? 1 : 0);
+              }
+              if (prefs.emailEnabled === undefined) {
+                fields.push('email_enabled = ?');
+                vals.push(prefs.channel === 'email' ? 1 : 0);
+              }
+            }
             if (prefs.pushEnabled !== undefined) { fields.push('push_enabled = ?'); vals.push(prefs.pushEnabled ? 1 : 0); }
             if (prefs.emailEnabled !== undefined) { fields.push('email_enabled = ?'); vals.push(prefs.emailEnabled ? 1 : 0); }
             if (prefs.morningTime !== undefined) { fields.push('morning_time = ?'); vals.push(prefs.morningTime); }
+            if (prefs.preSessionEnabled !== undefined) { fields.push('pre_session_enabled = ?'); vals.push(prefs.preSessionEnabled ? 1 : 0); }
             if (prefs.preSessionMin !== undefined) { fields.push('pre_session_min = ?'); vals.push(prefs.preSessionMin); }
             if (prefs.restDayNudge !== undefined) { fields.push('rest_day_nudge = ?'); vals.push(prefs.restDayNudge ? 1 : 0); }
             if (prefs.streakNudge !== undefined) { fields.push('streak_nudge = ?'); vals.push(prefs.streakNudge ? 1 : 0); }
             if (prefs.quietStart !== undefined) { fields.push('quiet_start = ?'); vals.push(prefs.quietStart); }
             if (prefs.quietEnd !== undefined) { fields.push('quiet_end = ?'); vals.push(prefs.quietEnd); }
+            if (prefs.whatsappNumber !== undefined) {
+              const norm = normalizeIndianPhone(prefs.whatsappNumber);
+              fields.push('whatsapp_number = ?');
+              vals.push(norm ? norm.e164 : prefs.whatsappNumber);
+            }
+            if (prefs.whatsappOptIn !== undefined) {
+              if (prefs.whatsappOptIn) {
+                fields.push('whatsapp_opt_in_at = ?');
+                vals.push(new Date().toISOString());
+                fields.push('whatsapp_opt_out_at = ?');
+                vals.push(null);
+              } else {
+                fields.push('whatsapp_opt_out_at = ?');
+                vals.push(new Date().toISOString());
+              }
+            }
             if (fields.length > 0) {
               vals.push(clientId);
               await db.run(`UPDATE reminder_preferences SET ${fields.join(', ')} WHERE client_id = ?`, vals);

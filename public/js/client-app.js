@@ -932,6 +932,12 @@ export function initClientApp({ onAccountDeleted }) {
     $$('.ob-pane').forEach((p) => p.classList.add('hidden'));
     $(`#ob-step-${obState.step}`)?.classList.remove('hidden');
     if (obState.step === 4) renderHcQuestion();
+    if (obState.step === 5) {
+      const waAvail = Boolean(window.__dikshaWaRemindersAvailable);
+      const waNum = obState.medical?.telephone || state.user?.medical?.telephone || 'your phone';
+      if ($('#ob-wa-number-label')) $('#ob-wa-number-label').textContent = waNum;
+      $('#ob-consent-whatsapp-row')?.classList.toggle('hidden', !waAvail);
+    }
     saveObLocal();
     if (historyMode === 'push') {
       obDepth += 1;
@@ -1273,8 +1279,22 @@ export function initClientApp({ onAccountDeleted }) {
           medical: cleanMed,
         }),
       });
+      let updatedClient = res.client;
+      const waOptIn = Boolean($('#ob-consent-whatsapp')?.checked);
+      if (waOptIn && window.__dikshaWaRemindersAvailable) {
+        const waNum = updatedClient?.medical?.telephone || state.user?.medical?.telephone || '';
+        const rpRes = await api(`/api/clients/${state.user.id}/reminder-preferences`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            channel: 'whatsapp',
+            whatsappOptIn: true,
+            whatsappNumber: waNum,
+          }),
+        }).catch(() => null);
+        if (rpRes?.client) updatedClient = rpRes.client;
+      }
       try { localStorage.removeItem(draftKey()); } catch {}
-      state.user = res.client;
+      state.user = updatedClient;
       closeObAll();
       renderClientDashboard();
       showToast('Health check saved', 'Your plan is ready (+100 XP earned).');
@@ -1447,8 +1467,22 @@ export function initClientApp({ onAccountDeleted }) {
   const openRemSheet = () => {
     if (!state.user) return;
     const rp = state.user.reminderPreferences || {};
-    $('#rem-push-enabled').checked = Boolean(rp.pushEnabled);
-    $('#rem-email-enabled').checked = Boolean(rp.emailEnabled);
+    const waAvail = Boolean(window.__dikshaWaRemindersAvailable);
+    const channelSel = $('#rem-channel');
+    if (channelSel) {
+      const waOpt = channelSel.querySelector('option[value="whatsapp"]');
+      if (waOpt) waOpt.classList.toggle('hidden', !waAvail);
+      let ch = rp.channel || (rp.pushEnabled ? 'push' : rp.emailEnabled ? 'email' : 'none');
+      if (ch === 'whatsapp' && !waAvail) ch = 'push';
+      channelSel.value = ch;
+    }
+    const waPhone = rp.whatsappNumber || state.user.medical?.telephone || '';
+    if ($('#rem-wa-number-label')) $('#rem-wa-number-label').textContent = waPhone || 'your phone';
+    if ($('#rem-whatsapp-optin')) {
+      $('#rem-whatsapp-optin').checked = Boolean(rp.whatsappOptInAt && !rp.whatsappOptOutAt);
+    }
+    $('#rem-whatsapp-optin-row')?.classList.toggle('hidden', !waAvail);
+    if ($('#rem-pre-enabled')) $('#rem-pre-enabled').checked = Boolean(rp.preSessionEnabled);
     $('#rem-morning-time').value = rp.morningTime || '07:00';
     $('#rem-pre-min').value = String(rp.preSessionMin || 60);
     $('#rem-rest-nudge').checked = Boolean(rp.restDayNudge);
@@ -1537,7 +1571,13 @@ export function initClientApp({ onAccountDeleted }) {
     e.preventDefault();
     if (!state.user) return;
     try {
-      const pushWanted = $('#rem-push-enabled').checked;
+      const channel = $('#rem-channel')?.value || 'push';
+      const waOptIn = Boolean($('#rem-whatsapp-optin')?.checked);
+      if (channel === 'whatsapp' && !waOptIn) {
+        showToast('OPT-IN REQUIRED', 'Please check the WhatsApp consent box to receive WhatsApp reminders.');
+        return;
+      }
+      const pushWanted = channel === 'push';
       if (pushWanted && 'serviceWorker' in navigator && 'PushManager' in window) {
         const perm = await Notification.requestPermission();
         if (perm === 'granted') {
@@ -1558,9 +1598,13 @@ export function initClientApp({ onAccountDeleted }) {
       const res = await api(`/api/clients/${state.user.id}/reminder-preferences`, {
         method: 'PUT',
         body: JSON.stringify({
-          pushEnabled: pushWanted,
-          emailEnabled: $('#rem-email-enabled').checked,
+          channel,
+          pushEnabled: channel === 'push',
+          emailEnabled: channel === 'email',
+          whatsappOptIn: waOptIn,
+          whatsappNumber: state.user.reminderPreferences?.whatsappNumber || state.user.medical?.telephone || '',
           morningTime: $('#rem-morning-time').value,
+          preSessionEnabled: Boolean($('#rem-pre-enabled')?.checked),
           preSessionMin: Number($('#rem-pre-min').value),
           restDayNudge: $('#rem-rest-nudge').checked,
           streakNudge: $('#rem-streak-nudge').checked,

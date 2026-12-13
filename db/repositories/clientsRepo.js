@@ -181,7 +181,12 @@ async function createClient(db, payload, options = {}) {
       [`meas-${randomToken(6)}`, userId, todayLocal, initialWeight, 'Initial intake measurement', nowIso]
     );
 
-    await tx.run('INSERT INTO reminder_preferences (client_id, morning_time) VALUES (?, ?)', [userId, '07:00']);
+    await tx.run(
+      `INSERT INTO reminder_preferences
+         (client_id, channel, push_enabled, email_enabled, morning_time, pre_session_enabled, rest_day_nudge, streak_nudge)
+       VALUES (?, 'push', 1, 0, ?, 0, 0, 0)`,
+      [userId, '07:00']
+    );
 
     if (consentAtVal) {
       await tx.run(
@@ -365,15 +370,20 @@ async function getClientFull(db, clientId) {
     },
     badges,
     reminderPreferences: {
+      channel: remPrefs.channel || (remPrefs.push_enabled !== 0 ? 'push' : remPrefs.email_enabled ? 'email' : 'none'),
       pushEnabled: remPrefs.push_enabled !== 0,
-      emailEnabled: remPrefs.email_enabled !== 0,
+      emailEnabled: Boolean(remPrefs.email_enabled),
       morningTime: remPrefs.morning_time || '07:00',
+      preSessionEnabled: Boolean(remPrefs.pre_session_enabled),
       preSessionMin: Number(remPrefs.pre_session_min || 60),
       restDayNudge: Boolean(remPrefs.rest_day_nudge),
       streakNudge: Boolean(remPrefs.streak_nudge),
       quietStart: remPrefs.quiet_start || '22:00',
       quietEnd: remPrefs.quiet_end || '06:00',
       hasPushSubscription: Number(pushCountRow?.cnt || 0) > 0,
+      whatsappOptInAt: remPrefs.whatsapp_opt_in_at || null,
+      whatsappOptOutAt: remPrefs.whatsapp_opt_out_at || null,
+      whatsappNumber: remPrefs.whatsapp_number || medical.phone || '',
     },
     trainerWhatsAppLink: buildWaMeLink(trainerWhatsapp, 'Hi Diksha, checking in about my training schedule.'),
   };

@@ -357,21 +357,78 @@ function adminExportClientExcel(clientId, btn) {
   );
 }
 
+async function loadAdminDeliveryHealth() {
+  const grid = $('#ad-delivery-health-grid');
+  const weekly = $('#ad-weekly-sent-list');
+  const banner = $('#ad-reminders-health-banner');
+  if (!grid) return;
+  try {
+    const h = await api('/api/admin/delivery-health');
+    const reasons = [];
+    if (!h.emailConfigured) reasons.push(h.emailReason || 'Email not configured');
+    if (!h.pushConfigured) reasons.push('Push VAPID keys not set');
+    if (!h.whatsappConfigured) reasons.push('WhatsApp Cloud API not configured');
+    const noneReady = !h.emailConfigured && !h.pushConfigured && !h.whatsappConfigured;
+    if (banner) {
+      banner.textContent = noneReady
+        ? `Reminders are not being delivered: ${reasons.join('; ')}.`
+        : '';
+      banner.classList.toggle('hidden', !noneReady);
+    }
+
+    grid.innerHTML = [
+      ['WhatsApp Cloud API', h.whatsappConfigured ? 'Configured' : 'Not configured'],
+      ['Email (Resend)', h.emailConfigured ? 'Configured' : `Off (${h.emailReason || 'not set'})`],
+      ['Web Push (VAPID)', h.pushConfigured ? 'Configured' : 'Not configured'],
+      ['Last Successful Send', h.lastSuccessAt ? `${h.lastSuccessAt.slice(0, 16).replace('T', ' ')} (${h.lastSuccessChannel})` : 'None yet'],
+      ['Last Error', h.lastError ? `${h.lastError}` : 'None'],
+    ]
+      .map(([k, v]) => `<div class="med-kv"><span>${escapeHtml(k)}</span><strong>${escapeHtml(v)}</strong></div>`)
+      .join('');
+
+    if (weekly) {
+      const counts = h.weeklyCounts || [];
+      weekly.innerHTML = counts.length
+        ? counts
+            .map(
+              (c) => `<div class="med-kv"><span>${escapeHtml(c.name)}</span><strong>${Number(c.sent_count || 0)} sent this week</strong></div>`
+            )
+            .join('')
+        : '<div class="med-kv"><span>WEEKLY COUNTS</span><strong>No clients yet.</strong></div>';
+    }
+  } catch {
+    grid.innerHTML = '';
+  }
+}
+
 async function loadAdminReminderLog(clientId) {
   const list = $('#ad-reminder-log-list');
+  const infoEl = $('#ad-client-channel-info');
+  const client = state.adminClients.find((c) => c.id === clientId);
+  if (infoEl && client) {
+    const rp = client.reminderPreferences || {};
+    const waStatus = rp.whatsappOptOutAt
+      ? 'Opted out (STOP)'
+      : rp.whatsappOptInAt
+        ? `Opted in (${rp.whatsappNumber || client.medical?.telephone || ''})`
+        : 'Not opted in';
+    infoEl.textContent = `Channel: ${String(rp.channel || 'push').toUpperCase()} · WhatsApp: ${waStatus}`;
+  }
   if (!list) return;
   try {
     const data = await api(`/api/admin/clients/${encodeURIComponent(clientId)}/reminders`);
     const rows = data.reminders || [];
     list.innerHTML = rows.length
       ? rows
-          .map(
-            (r) => `
+          .map((r) => {
+            const st = String(r.status || 'sent').toUpperCase();
+            const errSuffix = r.error ? ` — ${r.error}` : '';
+            return `
           <div class="med-kv">
-            <span>${escapeHtml(r.kind)} · ${escapeHtml(r.channel.toUpperCase())} · ${escapeHtml(r.sent_at.slice(0, 16).replace('T', ' '))}</span>
-            <strong>${escapeHtml(r.title)}</strong>
-          </div>`
-          )
+            <span>${escapeHtml(r.kind)} · ${escapeHtml(String(r.channel || '').toUpperCase())} · ${escapeHtml(st)} · ${escapeHtml(r.sent_at.slice(0, 16).replace('T', ' '))}</span>
+            <strong>${escapeHtml(r.title)}${escapeHtml(errSuffix)}</strong>
+          </div>`;
+          })
           .join('')
       : '<div class="med-kv"><span>STATUS</span><strong>No reminders sent to this client yet.</strong></div>';
   } catch {
@@ -713,7 +770,21 @@ export function initAdminApp() {
         body: JSON.stringify({ kind }),
       });
       await loadAdminReminderLog(state.selectedAdminClientId);
-      showToast('NUDGE SENT', out.sent ? `Delivered via ${out.channel}.` : `Skipped (${out.skipped || 'already sent'}).`);
+      showToast('NUDGE SENT', out.sent ? `Delivered via ${out.channel}.` : `Skipped (${out.skipped || out.error || 'already sent'}).`);
+    } catch (err) {
+      showToast('ERROR', err.message);
+    }
+  });
+
+  $('#ad-send-test-reminder-btn')?.addEventListener('click', async () => {
+    if (!state.selectedAdminClientId) return;
+    try {
+      const out = await api(`/api/admin/clients/${state.selectedAdminClientId}/test-reminder`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      await loadAdminReminderLog(state.selectedAdminClientId);
+      showToast('TEST REMINDER', out.sent ? `Sent via ${out.channel}.` : `Not delivered (${out.error || out.skipped || 'failed'}).`);
     } catch (err) {
       showToast('ERROR', err.message);
     }
@@ -787,6 +858,9 @@ export function initAdminApp() {
       setAdminTab(tab);
       if (tab === 'leads' || tab === 'settings') {
         loadAdminLeads();
+      }
+      if (tab === 'settings') {
+        loadAdminDeliveryHealth();
       }
     });
   });
