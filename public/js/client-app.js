@@ -694,13 +694,27 @@ export function renderClientDashboard() {
       .join('');
   }
 
+  const hasClipVideo = Boolean(session.plan?.clipUrl || session.clipUrl);
+  $('#btn-start-warmup-clip')?.classList.toggle('hidden', !hasClipVideo);
+
   const rp = client.reminderPreferences || {};
-  const channelLabel = rp.pushEnabled && rp.hasPushSubscription ? 'Push' : rp.emailEnabled ? 'Email' : 'Off';
+  const channelLabel = rp.channel === 'none' ? 'Off' : rp.channel === 'email' ? 'Email' : (rp.pushEnabled && rp.hasPushSubscription ? 'App notification' : 'App notification (pending)');
   const remSummary = $('#cd-reminder-summary');
   if (remSummary) {
-    remSummary.textContent = (rp.pushEnabled || rp.emailEnabled)
+    remSummary.textContent = rp.channel !== 'none'
       ? `Reminders on · ${rp.morningTime || '07:00'} · ${channelLabel}`
       : 'Reminders paused';
+  }
+
+  // 24h no-push banner on Today
+  const pushBanner = $('#cd-push-nudge-banner');
+  if (pushBanner) {
+    const createdMs = new Date(client.createdAt || client.joinedAt || Date.now()).getTime();
+    const ageHours = (Date.now() - createdMs) / 3600000;
+    let dismissed = false;
+    try { dismissed = localStorage.getItem(`diksha_push_banner_dismissed_${client.id}`) === '1'; } catch {}
+    const shouldShowPushBanner = rp.channel === 'push' && !rp.hasPushSubscription && ageHours >= 24 && !dismissed;
+    pushBanner.classList.toggle('hidden', !shouldShowPushBanner);
   }
 
   const calLink = $('#btn-add-to-calendar');
@@ -1189,9 +1203,37 @@ export function initClientApp({ onAccountDeleted }) {
     }
     obState.medical = { ...obState.medical, ...medPatch };
     const preferredTime = $('#ob-preferred-time')?.value || '07:00 AM';
-    await saveObServer({ onboardingStep: 4, goals: { preferredTime }, medical: medPatch });
+    const preferredDays = $$('#ob-training-days [data-ob-day].active').map((b) => b.dataset.obDay);
+    await saveObServer({
+      onboardingStep: 4,
+      goals: { preferredTime, ...(preferredDays.length ? { preferredDays } : {}) },
+      medical: medPatch,
+    });
     obState.qIdx = 0;
     showObStep(4, { historyMode: 'push' });
+  });
+
+  $$('#ob-training-days [data-ob-day]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const activeCount = $$('#ob-training-days [data-ob-day].active').length;
+      if (btn.classList.contains('active') && activeCount <= 1) return;
+      btn.classList.toggle('active');
+    });
+  });
+
+  let obRemChannel = 'push';
+  $$('#ob-rem-channel-cards [data-ob-rem-channel]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      obRemChannel = btn.dataset.obRemChannel || 'push';
+      $$('#ob-rem-channel-cards [data-ob-rem-channel]').forEach((b) => b.classList.toggle('active', b === btn));
+      $('#ob-rem-time-wrap')?.classList.remove('hidden');
+    });
+  });
+  $('#ob-rem-none-link')?.addEventListener('click', () => {
+    obRemChannel = 'none';
+    $$('#ob-rem-channel-cards [data-ob-rem-channel]').forEach((b) => b.classList.remove('active'));
+    $('#ob-rem-time-wrap')?.classList.add('hidden');
+    showToast('No reminders', 'You can turn reminders on anytime in Me -> Reminders.');
   });
 
   $('#hc-prev-btn')?.addEventListener('click', () => {
@@ -1280,19 +1322,36 @@ export function initClientApp({ onAccountDeleted }) {
         }),
       });
       let updatedClient = res.client;
-      const waOptIn = Boolean($('#ob-consent-whatsapp')?.checked);
-      if (waOptIn && window.__dikshaWaRemindersAvailable) {
-        const waNum = updatedClient?.medical?.telephone || state.user?.medical?.telephone || '';
-        const rpRes = await api(`/api/clients/${state.user.id}/reminder-preferences`, {
-          method: 'PUT',
-          body: JSON.stringify({
-            channel: 'whatsapp',
-            whatsappOptIn: true,
-            whatsappNumber: waNum,
-          }),
-        }).catch(() => null);
-        if (rpRes?.client) updatedClient = rpRes.client;
+      if (obRemChannel === 'push' && 'serviceWorker' in navigator && 'PushManager' in window && typeof Notification !== 'undefined') {
+        try {
+          const perm = await Notification.requestPermission();
+          if (perm === 'granted') {
+            const reg = await navigator.serviceWorker.ready;
+            const { publicKey } = await api('/api/push/vapid-public-key');
+            if (publicKey) {
+              const sub = await reg.pushManager.subscribe({
+                userVisibleOnly: true,
+                applicationServerKey: urlBase64ToUint8Array(publicKey),
+              });
+              await api('/api/push/subscribe', { method: 'POST', body: JSON.stringify(sub.toJSON()) });
+            }
+          }
+        } catch {}
       }
+      const waOptIn = Boolean($('#ob-consent-whatsapp')?.checked) && Boolean(window.__dikshaWaRemindersAvailable);
+      const finalChannel = waOptIn ? 'whatsapp' : obRemChannel;
+      const waNum = updatedClient?.medical?.telephone || state.user?.medical?.telephone || '';
+      const rpRes = await api(`/api/clients/${state.user.id}/reminder-preferences`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          channel: finalChannel,
+          pushEnabled: finalChannel === 'push',
+          emailEnabled: finalChannel === 'email',
+          morningTime: $('#ob-rem-morning-time')?.value || '07:00',
+          ...(waOptIn ? { whatsappOptIn: true, whatsappNumber: waNum } : {}),
+        }),
+      }).catch(() => null);
+      if (rpRes?.client) updatedClient = rpRes.client;
       try { localStorage.removeItem(draftKey()); } catch {}
       state.user = updatedClient;
       closeObAll();
@@ -1501,6 +1560,56 @@ export function initClientApp({ onAccountDeleted }) {
   $('#close-reminder-sheet')?.addEventListener('click', closeRemSheet);
   $('#reminder-sheet-modal')?.addEventListener('click', (e) => {
     if (e.target.id === 'reminder-sheet-modal') closeRemSheet();
+  });
+
+  $('#cd-push-dismiss-btn')?.addEventListener('click', () => {
+    if (state.user) {
+      try { localStorage.setItem(`diksha_push_banner_dismissed_${state.user.id}`, '1'); } catch {}
+    }
+    $('#cd-push-nudge-banner')?.classList.add('hidden');
+  });
+
+  $('#cd-push-use-email-btn')?.addEventListener('click', async () => {
+    if (!state.user) return;
+    try {
+      const res = await api(`/api/clients/${state.user.id}/reminder-preferences`, {
+        method: 'PUT',
+        body: JSON.stringify({ channel: 'email', emailEnabled: true, pushEnabled: false }),
+      });
+      state.user = res.client;
+      renderClientDashboard();
+      showToast('REMINDERS UPDATED', 'Switched to email reminders.');
+    } catch (err) {
+      showToast('ERROR', err.message);
+    }
+  });
+
+  $('#cd-push-enable-btn')?.addEventListener('click', async () => {
+    if (!state.user) return;
+    try {
+      if (!('Notification' in window) || !('serviceWorker' in navigator)) {
+        throw new Error('App notifications are not supported in this browser. Try Email instead.');
+      }
+      const perm = await Notification.requestPermission();
+      if (perm !== 'granted') throw new Error('Notification permission denied.');
+      const reg = await navigator.serviceWorker.ready;
+      const { publicKey } = await api('/api/push/vapid-public-key');
+      if (!publicKey) throw new Error('Push is not configured on the server yet.');
+      const sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(publicKey),
+      });
+      await api('/api/push/subscribe', { method: 'POST', body: JSON.stringify(sub.toJSON()) });
+      const res = await api(`/api/clients/${state.user.id}/reminder-preferences`, {
+        method: 'PUT',
+        body: JSON.stringify({ channel: 'push', pushEnabled: true }),
+      });
+      state.user = res.client;
+      renderClientDashboard();
+      showToast('NOTIFICATIONS ON', 'You will receive session alerts on this device.');
+    } catch (err) {
+      showToast('ERROR', err.message);
+    }
   });
 
   $('#btn-checklist-see-all')?.addEventListener('click', () => {

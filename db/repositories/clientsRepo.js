@@ -302,6 +302,7 @@ async function getClientFull(db, clientId) {
     timezone: row.timezone,
     emailVerified: Boolean(row.email_verified),
     isSample: Boolean(row.is_sample),
+    createdAt: row.created_at,
     joinedAt: row.created_at.slice(0, 10),
     healthCheckComplete: Boolean(row.consent_at && row.dob && row.emergency_contact),
     onboardingStep: Number(medical.onboardingStep || (row.consent_at ? 5 : 2)),
@@ -597,6 +598,9 @@ async function updateClientOnboarding(db, clientId, patch) {
         params.push(patch.goals.preferredTime);
         rebuildSessions = true;
       }
+      if (Array.isArray(patch.goals.preferredDays) && patch.goals.preferredDays.length > 0) {
+        rebuildSessions = true;
+      }
     }
 
     if (typeof patch.consentPublic === 'boolean') {
@@ -616,7 +620,8 @@ async function updateClientOnboarding(db, clientId, patch) {
 
     if (rebuildSessions) {
       const prefTime = patch.goals?.preferredTime || current.goals.preferredTime || '07:00 AM';
-      const newPlan = buildDefaultRecurringPlan(prefTime, tz);
+      const prefDays = patch.goals?.preferredDays || (current.recurringPlan || []).map((p) => p.day).filter(Boolean);
+      const newPlan = buildDefaultRecurringPlan(prefTime, tz, prefDays.length ? prefDays : null);
       sets.push('recurring_plan_json = ?');
       params.push(JSON.stringify(newPlan));
       await tx.run("DELETE FROM sessions WHERE client_id = ? AND status = 'scheduled' AND starts_at > ?", [clientId, nowIso]);

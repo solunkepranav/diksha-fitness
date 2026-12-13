@@ -25,15 +25,20 @@ async function ensureDefaultClips(db) {
   }
 }
 
-function buildDefaultRecurringPlan(preferredTime = '07:00 AM', timezone = 'Asia/Kolkata') {
+function buildDefaultRecurringPlan(preferredTime = '07:00 AM', timezone = 'Asia/Kolkata', preferredDays = null) {
+  const validDays = Array.isArray(preferredDays)
+    ? preferredDays.filter((d) => WEEKDAYS.includes(d))
+    : [];
   const todayDay = getUserLocalWeekday(timezone);
   const todayIdx = Math.max(0, WEEKDAYS.indexOf(todayDay));
-  const days = [
-    WEEKDAYS[todayIdx],
-    WEEKDAYS[(todayIdx + 1) % 7],
-    WEEKDAYS[(todayIdx + 3) % 7],
-    WEEKDAYS[(todayIdx + 5) % 7],
-  ];
+  const days = validDays.length > 0
+    ? validDays
+    : [
+        WEEKDAYS[todayIdx],
+        WEEKDAYS[(todayIdx + 1) % 7],
+        WEEKDAYS[(todayIdx + 3) % 7],
+        WEEKDAYS[(todayIdx + 5) % 7],
+      ];
 
   const templates = [
     {
@@ -126,7 +131,8 @@ async function generateUpcomingSessions(db, clientId, recurringPlan, timezone = 
     if (!tmpl) continue;
 
     const startsAt = localDateTimeToUtcIso(dateStr, tmpl.time || '07:00 AM', tz);
-    const clipId = `clip-${tmpl.clipPreset || 'squat-lunge'}`;
+    if (new Date(startsAt).getTime() <= Date.now()) continue;
+    const clipId = tmpl.clipId || `clip-${tmpl.clipPreset || 'squat-lunge'}`;
     await db.run(
       `INSERT INTO sessions (
          id, client_id, starts_at, duration_min, title, plan_json, mode, location, clip_id, status, created_at
@@ -141,11 +147,69 @@ async function generateUpcomingSessions(db, clientId, recurringPlan, timezone = 
         JSON.stringify({ exercises: tmpl.exercises || [], clipUrl: tmpl.clipUrl || '', notes: tmpl.notes || '' }),
         tmpl.mode || 'gym',
         tmpl.location || 'Diksha Studio',
-        DEFAULT_CLIPS.some((c) => c.id === clipId) ? clipId : 'clip-squat-lunge',
+        clipId,
         nowIso,
       ]
     );
   }
+}
+
+async function topUpUpcomingSessions(db, weeks = 8) {
+  const clients = await db.all(
+    `SELECT u.id, u.timezone, p.recurring_plan_json
+     FROM users u
+     JOIN client_profiles p ON p.user_id = u.id
+     WHERE u.role = 'client'`
+  );
+  let toppedUp = 0;
+  for (const c of clients) {
+    let plan = [];
+    try {
+      plan = JSON.parse(c.recurring_plan_json || '[]');
+    } catch {
+      plan = [];
+    }
+    if (!Array.isArray(plan) || plan.length === 0) continue;
+    await generateUpcomingSessions(db, c.id, plan, c.timezone || 'Asia/Kolkata', weeks);
+    toppedUp += 1;
+  }
+  return toppedUp;
+}
+
+async function adminCreateOneOffSession(db, clientId, data, adminId, ip) {
+  await ensureDefaultClips(db);
+  const id = `sess-${randomToken(7)}`;
+  const nowIso = new Date().toISOString();
+  const clipId = data.clipId || 'clip-squat-lunge';
+  const clipRow = await db.get('SELECT * FROM clips WHERE id = ?', [clipId]);
+  const clipUrl = data.clipUrl || clipRow?.video_url || '';
+  await db.run(
+    `INSERT INTO sessions (
+       id, client_id, starts_at, duration_min, title, plan_json, mode, location, clip_id, status, trainer_note, created_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', ?, ?)`,
+    [
+      id,
+      clientId,
+      data.startsAt,
+      Number(data.durationMin || 45),
+      data.title || 'One-off Session',
+      JSON.stringify({ exercises: [], clipUrl, notes: data.notes || '' }),
+      data.mode || 'gym',
+      data.location || 'Diksha Studio',
+      clipRow ? clipRow.id : 'clip-squat-lunge',
+      data.trainerNote || '',
+      nowIso,
+    ]
+  );
+  await writeAuditLog(db, {
+    actorId: adminId,
+    actorRole: 'admin',
+    action: 'ADMIN_CREATE_SESSION',
+    targetClientId: clientId,
+    meta: { sessionId: id, startsAt: data.startsAt },
+    ip,
+  });
+  return db.get('SELECT * FROM sessions WHERE id = ?', [id]);
 }
 
 async function markPastSessionsMissed(db, nowDate = new Date()) {
@@ -350,6 +414,8 @@ module.exports = {
   ensureDefaultClips,
   buildDefaultRecurringPlan,
   generateUpcomingSessions,
+  topUpUpcomingSessions,
+  adminCreateOneOffSession,
   markPastSessionsMissed,
   awardSessionVerifiedXp,
   regenerateCheckinCode,

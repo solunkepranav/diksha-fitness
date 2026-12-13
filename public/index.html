@@ -361,6 +361,18 @@
           <button type="button" class="btn-solid-lg" id="btn-open-onboarding">Continue</button>
         </div>
 
+        <div class="card-panel finish-hc-card hidden" id="cd-push-nudge-banner" role="region" aria-label="Reminder setup">
+          <div>
+            <strong>Turn on reminders so you never miss a session</strong>
+            <p class="muted-text" style="margin:0.25rem 0 0;">Allow app notifications or switch to email.</p>
+          </div>
+          <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
+            <button type="button" class="btn-solid-sm" id="cd-push-enable-btn">Enable notifications</button>
+            <button type="button" class="btn-outline-sm" id="cd-push-use-email-btn">Use email instead</button>
+            <button type="button" class="modal-close" id="cd-push-dismiss-btn" aria-label="Dismiss">&times;</button>
+          </div>
+        </div>
+
         <section class="session-hub card-panel dark-card" id="cd-session-hub">
           <div class="session-hub-top">
             <div>
@@ -658,7 +670,9 @@
       </div>
 
       <div class="ad-top-tabs" role="tablist" aria-label="Admin sections">
-        <button type="button" role="tab" class="seg-btn active" id="ad-tab-clients" data-ad-tab="clients" aria-selected="true">Clients</button>
+        <button type="button" role="tab" class="seg-btn active" id="ad-tab-clients" data-ad-tab="clients" aria-selected="true">
+          Clients <span id="ad-no-channel-badge" class="ad-tab-badge hidden">0</span>
+        </button>
         <button type="button" role="tab" class="seg-btn" id="ad-tab-leads" data-ad-tab="leads" aria-selected="false">
           Leads <span id="ad-leads-badge" class="ad-tab-badge hidden">0</span>
         </button>
@@ -666,6 +680,12 @@
       </div>
 
       <div id="ad-panel-clients">
+      <div class="card-panel hidden" id="ad-no-channel-panel" style="margin-bottom: 1.25rem;">
+        <div class="panel-head">
+          <h3>No working reminder channel</h3>
+        </div>
+        <div id="ad-no-channel-list" class="med-summary-grid"></div>
+      </div>
       <!-- Today's Sessions & Verification Queue -->
       <div class="card-panel" style="margin-bottom: 1.25rem;">
         <div class="panel-head">
@@ -784,6 +804,24 @@
           <div style="margin-top: 1.25rem; display: flex; gap: 0.75rem; flex-wrap: wrap;">
             <button class="btn-solid-lg" id="ad-save-schedule-btn">Save Client Session Plan &amp; Clips</button>
           </div>
+          <hr style="margin:1.5rem 0; border:0; border-top:1px solid #e5e5e5;" />
+          <h4>Add One-Off Session</h4>
+          <div class="form-grid-3" style="margin-top:0.75rem;">
+            <div class="field">
+              <label for="ad-oneoff-title">Title</label>
+              <input type="text" id="ad-oneoff-title" placeholder="e.g. Mobility Check-In" />
+            </div>
+            <div class="field">
+              <label for="ad-oneoff-datetime">Date &amp; Time</label>
+              <input type="datetime-local" id="ad-oneoff-datetime" />
+            </div>
+            <div class="field">
+              <label for="ad-oneoff-clip">Clip</label>
+              <select id="ad-oneoff-clip"></select>
+            </div>
+          </div>
+          <button type="button" class="btn-outline-sm" id="ad-add-oneoff-btn" style="margin-top:0.5rem;">Add One-Off Session &amp; Notify</button>
+          <div id="ad-upcoming-sessions-list" class="med-summary-grid" style="margin-top:1rem;"></div>
         </div>
 
         <!-- Tab 4: Reminder Log & Ad-hoc Nudge -->
@@ -857,6 +895,30 @@
             <button type="button" class="btn-solid-sm" id="ad-enable-push-btn">Enable Push on This Device</button>
           </div>
           <p id="ad-notif-status-summary" class="muted-text"></p>
+        </div>
+
+        <div class="card-panel" style="margin-bottom: 1.25rem;">
+          <div class="panel-head">
+            <h3>Workout Clips Library</h3>
+          </div>
+          <form id="ad-clip-form" class="form-grid-3" style="margin-bottom: 1rem;">
+            <div class="field">
+              <label for="ad-clip-title">Clip title</label>
+              <input type="text" id="ad-clip-title" required placeholder="e.g. Goblet Squat Warm-Up" />
+            </div>
+            <div class="field">
+              <label for="ad-clip-url">Video URL</label>
+              <input type="url" id="ad-clip-url" placeholder="https://..." />
+            </div>
+            <div class="field">
+              <label for="ad-clip-cues">Coaching cues</label>
+              <input type="text" id="ad-clip-cues" placeholder="Chest proud, 3-sec descent" />
+            </div>
+            <div>
+              <button type="submit" class="btn-solid-sm">Save Clip</button>
+            </div>
+          </form>
+          <div id="ad-clips-list" class="med-summary-grid"></div>
         </div>
 
         <div class="card-panel">
@@ -1092,6 +1154,18 @@
             </select>
           </div>
           <div class="field span-2">
+            <label>Training days</label>
+            <div id="ob-training-days" style="display:flex; gap:0.4rem; flex-wrap:wrap;">
+              <button type="button" class="chip-btn active" data-ob-day="Mon">Mon</button>
+              <button type="button" class="chip-btn" data-ob-day="Tue">Tue</button>
+              <button type="button" class="chip-btn active" data-ob-day="Wed">Wed</button>
+              <button type="button" class="chip-btn" data-ob-day="Thu">Thu</button>
+              <button type="button" class="chip-btn active" data-ob-day="Fri">Fri</button>
+              <button type="button" class="chip-btn active" data-ob-day="Sat">Sat</button>
+              <button type="button" class="chip-btn" data-ob-day="Sun">Sun</button>
+            </div>
+          </div>
+          <div class="field span-2">
             <label for="ob-address">Home / neighborhood address</label>
             <input type="text" autocomplete="street-address" id="ob-address" placeholder="e.g. City or neighborhood" />
           </div>
@@ -1130,8 +1204,28 @@
         </div>
       </div>
 
-      <!-- STEP 5: CONSENT -->
+      <!-- STEP 5: REMINDERS & CONSENT -->
       <div class="ob-pane hidden" id="ob-step-5">
+        <div class="card-panel" style="margin-bottom: 1rem;" id="ob-reminder-choice-box">
+          <h4 style="margin:0 0 0.5rem;">How should we remind you?</h4>
+          <div class="goal-cards-grid" id="ob-rem-channel-cards">
+            <button type="button" class="goal-choice-card active" data-ob-rem-channel="push">
+              <strong>App notification</strong>
+              <small style="display:block;font-weight:400;margin-top:0.25rem;">Lock-screen alert before sessions. iPhone: Share &rarr; Add to Home Screen, then allow notifications.</small>
+            </button>
+            <button type="button" class="goal-choice-card" data-ob-rem-channel="email">
+              <strong>Email</strong>
+              <small style="display:block;font-weight:400;margin-top:0.25rem;">One reminder on session days, at your chosen time.</small>
+            </button>
+          </div>
+          <div class="field" id="ob-rem-time-wrap" style="margin-top:0.75rem;">
+            <label for="ob-rem-morning-time">Reminder time</label>
+            <input type="time" id="ob-rem-morning-time" value="07:00" />
+          </div>
+          <div style="margin-top:0.5rem;">
+            <button type="button" class="text-link-dark" id="ob-rem-none-link" style="font-size:0.85rem;">No reminders</button>
+          </div>
+        </div>
         <div class="consent-box">
           <label class="consent-check">
             <input type="checkbox" id="ob-consent-accepted" />

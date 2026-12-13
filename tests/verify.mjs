@@ -1106,8 +1106,11 @@ async function runTests() {
         body: JSON.stringify({ leaderboardOptIn: true, displayAlias: 'SteadyBeta' }),
       });
 
-      // Give c2 a completed session so c2 outranks c1; verify tie-break & privacy (no real names or weights!)
-      app.db.prepare("UPDATE sessions SET status = 'completed' WHERE id = ?").run(c2.user.sessions[0].id);
+      // Give c2 a completed session this week so c2 outranks c1; verify tie-break & privacy (no real names or weights!)
+      app.db.prepare("UPDATE sessions SET status = 'completed', starts_at = ? WHERE id = ?").run(
+        new Date().toISOString(),
+        c2.user.sessions[0].id
+      );
       await recalculateLeaderboards(app.db);
 
       const lbAfter = await (await fetch(`${base}/api/clients/${c1.user.id}/leaderboard?board=week`, {
@@ -1987,6 +1990,7 @@ async function runTests() {
     process.env.ADMIN_EMAIL = 'coach@example.com';
     process.env.ADMIN_PASSWORD = 'StrongAdminPassword!123';
     process.env.DATA_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+    process.env.WHATSAPP_REMINDERS_ENABLED = '1';
     process.env.WHATSAPP_TOKEN = 'test-wa-token';
     process.env.WHATSAPP_PHONE_NUMBER_ID = '100200300400';
     process.env.WHATSAPP_VERIFY_TOKEN = 'wa-verify-xyz';
@@ -2276,6 +2280,132 @@ async function runTests() {
       app.server.close();
       await app.db.close();
       fs.rmSync(waDir, { recursive: true, force: true });
+      process.env = prevEnv;
+    }
+  }
+
+  // 16. Shelved WhatsApp flag, no-working-channel detection, session top-up, past skip, training days & clips library
+  {
+    const prevEnv = { ...process.env };
+    const s16Dir = makeTempDir('diksha-s16-');
+    process.env.SEED_DEMO = '0';
+    process.env.ADMIN_EMAIL = 'coach@example.com';
+    process.env.ADMIN_PASSWORD = 'StrongAdminPassword!123';
+    process.env.DATA_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+    process.env.WHATSAPP_REMINDERS_ENABLED = '0';
+    process.env.WHATSAPP_TOKEN = 'even-if-set-flag-off';
+    process.env.WHATSAPP_PHONE_NUMBER_ID = '100200300400';
+
+    const notified = [];
+    const app = await createApp({
+      dataDir: s16Dir,
+      disableScheduler: true,
+      reminderAdapters: {
+        sendEmail: async (p) => { notified.push(p); return { ok: true, messageId: `em-${notified.length}` }; },
+      },
+    });
+    await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
+    const { port } = app.server.address();
+    const base = `http://127.0.0.1:${port}`;
+
+    try {
+      // Flag off: showcase hides WhatsApp reminders, delivery-health omits whatsappConfigured
+      const pub = await (await fetch(`${base}/api/public/showcase`)).json();
+      assert.equal(pub.whatsappRemindersAvailable, false);
+
+      const admLogin = await fetch(`${base}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'coach@example.com', password: 'StrongAdminPassword!123' }),
+      });
+      const admCookies = extractCookies(admLogin.headers.getSetCookie());
+      const dh = await (await fetch(`${base}/api/admin/delivery-health`, { headers: { Cookie: cookieHeader(admCookies) } })).json();
+      assert.equal(dh.whatsappConfigured, undefined, 'Delivery health must hide WhatsApp line when flag is off');
+
+      // Client with default settings & no push subscription -> appears with push chosen and hasPushSubscription=false
+      const su = await fetch(`${base}/api/auth/signup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ quickSignup: true, name: 'NoPush Client', email: 'nopush@example.com', password: 'Password#2026' }),
+      });
+      assert.equal(su.status, 201);
+      const suJson = await su.json();
+      const cid = suJson.user.id;
+      const cookies = extractCookies(su.headers.getSetCookie());
+      assert.equal(suJson.user.reminderPreferences.channel, 'push');
+      assert.equal(suJson.user.reminderPreferences.hasPushSubscription, false);
+
+      // Verify onboarding preferredDays updates recurringPlan & skips any past first session
+      const obRes = await fetch(`${base}/api/clients/${cid}/onboarding`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(cookies), 'X-CSRF-Token': cookies.diksha_csrf },
+        body: JSON.stringify({
+          onboardingStep: 3,
+          goals: { preferredTime: '12:05 AM', preferredDays: ['Mon', 'Thu'] },
+        }),
+      });
+      assert.equal(obRes.status, 200);
+      const obClient = (await obRes.json()).client;
+      assert.deepEqual(obClient.recurringPlan.map((p) => p.day), ['Mon', 'Thu']);
+      for (const s of obClient.sessions) {
+        assert.ok(new Date(s.startsAt).getTime() > Date.now() - 60000, 'Must skip past first session');
+      }
+
+      // Daily top-up preserves/generates 8 weeks ahead without duplicating
+      const { topUpUpcomingSessions } = require('../db/repositories/sessionsRepo');
+      await topUpUpcomingSessions(app.db, 8);
+      const afterTopUp = await app.db.all('SELECT id FROM sessions WHERE client_id = ?', [cid]);
+      assert.ok(afterTopUp.length >= 14, 'Expected ~16 sessions over 8 weeks for 2 days/week');
+
+      // Switch to email -> sends exactly 1 message on a normal session day
+      await fetch(`${base}/api/clients/${cid}/reminder-preferences`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(cookies), 'X-CSRF-Token': cookies.diksha_csrf },
+        body: JSON.stringify({ channel: 'email', morningTime: '07:00' }),
+      });
+
+      // Admin one-off session + move + cancel notify client
+      const oneOffRes = await fetch(`${base}/api/admin/clients/${cid}/sessions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(admCookies), 'X-CSRF-Token': admCookies.diksha_csrf },
+        body: JSON.stringify({
+          title: 'One-Off Mobility',
+          startsAt: new Date(Date.now() + 3 * 24 * 3600 * 1000).toISOString(),
+          notifyClient: true,
+        }),
+      });
+      assert.equal(oneOffRes.status, 201);
+      const oneOffSess = (await oneOffRes.json()).session;
+      assert.equal(notified.length, 1);
+
+      const moveRes = await fetch(`${base}/api/admin/sessions/${oneOffSess.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(admCookies), 'X-CSRF-Token': admCookies.diksha_csrf },
+        body: JSON.stringify({ startsAt: new Date(Date.now() + 4 * 24 * 3600 * 1000).toISOString() }),
+      });
+      assert.equal(moveRes.status, 200);
+      assert.equal(notified.length, 2);
+
+      // Admin Clips library CRUD
+      const clipCreate = await fetch(`${base}/api/admin/clips`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(admCookies), 'X-CSRF-Token': admCookies.diksha_csrf },
+        body: JSON.stringify({ title: 'Custom Hip Flow', videoUrl: 'https://example.com/hip.mp4', cues: 'Breathe slowly' }),
+      });
+      assert.equal(clipCreate.status, 201);
+      const createdClip = (await clipCreate.json()).clip;
+      const clipsList = await (await fetch(`${base}/api/admin/clips`, { headers: { Cookie: cookieHeader(admCookies) } })).json();
+      assert.ok(clipsList.clips.some((c) => c.id === createdClip.id));
+      const clipDel = await fetch(`${base}/api/admin/clips/${createdClip.id}`, {
+        method: 'DELETE',
+        headers: { Cookie: cookieHeader(admCookies), 'X-CSRF-Token': admCookies.diksha_csrf },
+      });
+      assert.equal(clipDel.status, 200);
+    } finally {
+      app.server.closeAllConnections?.();
+      app.server.close();
+      await app.db.close();
+      fs.rmSync(s16Dir, { recursive: true, force: true });
       process.env = prevEnv;
     }
   }

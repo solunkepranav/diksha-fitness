@@ -390,6 +390,8 @@ async function run() {
     await adminPage.click('#login-form button[type="submit"]');
     await adminPage.waitForSelector('#view-admin:not(.hidden)');
     await adminPage.waitForSelector('#ad-export-client-excel');
+    assert.equal(await adminPage.locator('#ad-no-channel-panel').isVisible(), true, 'Admin Clients must show No working reminder channel list');
+    assert.equal(await adminPage.locator('#ad-no-channel-badge').isVisible(), true, 'Clients tab badge must show count');
 
     const [excelDl] = await Promise.all([
       adminPage.waitForEvent('download'),

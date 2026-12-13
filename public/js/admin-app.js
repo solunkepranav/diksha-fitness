@@ -364,11 +364,12 @@ async function loadAdminDeliveryHealth() {
   if (!grid) return;
   try {
     const h = await api('/api/admin/delivery-health');
+    const waEnabled = h.whatsappConfigured !== undefined;
     const reasons = [];
     if (!h.emailConfigured) reasons.push(h.emailReason || 'Email not configured');
     if (!h.pushConfigured) reasons.push('Push VAPID keys not set');
-    if (!h.whatsappConfigured) reasons.push('WhatsApp Cloud API not configured');
-    const noneReady = !h.emailConfigured && !h.pushConfigured && !h.whatsappConfigured;
+    if (waEnabled && !h.whatsappConfigured) reasons.push('WhatsApp Cloud API not configured');
+    const noneReady = !h.emailConfigured && !h.pushConfigured && (!waEnabled || !h.whatsappConfigured);
     if (banner) {
       banner.textContent = noneReady
         ? `Reminders are not being delivered: ${reasons.join('; ')}.`
@@ -376,13 +377,14 @@ async function loadAdminDeliveryHealth() {
       banner.classList.toggle('hidden', !noneReady);
     }
 
-    grid.innerHTML = [
-      ['WhatsApp Cloud API', h.whatsappConfigured ? 'Configured' : 'Not configured'],
-      ['Email (Resend)', h.emailConfigured ? 'Configured' : `Off (${h.emailReason || 'not set'})`],
-      ['Web Push (VAPID)', h.pushConfigured ? 'Configured' : 'Not configured'],
-      ['Last Successful Send', h.lastSuccessAt ? `${h.lastSuccessAt.slice(0, 16).replace('T', ' ')} (${h.lastSuccessChannel})` : 'None yet'],
-      ['Last Error', h.lastError ? `${h.lastError}` : 'None'],
-    ]
+    const rows = [];
+    if (waEnabled) rows.push(['WhatsApp Cloud API', h.whatsappConfigured ? 'Configured' : 'Not configured']);
+    rows.push(['Email (Resend)', h.emailConfigured ? 'Configured' : `Off (${h.emailReason || 'not set'})`]);
+    rows.push(['Web Push (VAPID)', h.pushConfigured ? 'Configured' : 'Not configured']);
+    rows.push(['Last Successful Send', h.lastSuccessAt ? `${h.lastSuccessAt.slice(0, 16).replace('T', ' ')} (${h.lastSuccessChannel})` : 'None yet']);
+    rows.push(['Last Error', h.lastError ? `${h.lastError}` : 'None']);
+
+    grid.innerHTML = rows
       .map(([k, v]) => `<div class="med-kv"><span>${escapeHtml(k)}</span><strong>${escapeHtml(v)}</strong></div>`)
       .join('');
 
@@ -401,18 +403,103 @@ async function loadAdminDeliveryHealth() {
   }
 }
 
+let adminClips = [];
+async function loadAdminClips() {
+  try {
+    const data = await api('/api/admin/clips');
+    adminClips = data.clips || [];
+    const sel = $('#ad-oneoff-clip');
+    if (sel) {
+      sel.innerHTML = adminClips
+        .map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.title)}</option>`)
+        .join('');
+    }
+    const list = $('#ad-clips-list');
+    if (list) {
+      list.innerHTML = adminClips.length
+        ? adminClips
+            .map(
+              (c) => `
+            <div class="med-kv">
+              <span>${escapeHtml(c.title)} ${c.video_url ? '· Video' : '· No video URL'}</span>
+              <button type="button" class="btn-table ad-del-clip-btn" data-clip-id="${escapeHtml(c.id)}">Delete</button>
+            </div>`
+            )
+            .join('')
+        : '<div class="med-kv"><span>CLIPS</span><strong>No clips yet.</strong></div>';
+      $$('.ad-del-clip-btn', list).forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          try {
+            await api(`/api/admin/clips/${encodeURIComponent(btn.dataset.clipId)}`, { method: 'DELETE' });
+            await loadAdminClips();
+            showToast('CLIP DELETED', 'Removed from library.');
+          } catch (err) {
+            showToast('ERROR', err.message);
+          }
+        });
+      });
+    }
+  } catch {}
+}
+
+function getClientNoChannelReason(c) {
+  const rp = c.reminderPreferences || {};
+  const ch = rp.channel || (rp.pushEnabled ? 'push' : rp.emailEnabled ? 'email' : 'none');
+  if (ch === 'none') return 'No reminders chosen';
+  if (ch === 'push' && !rp.hasPushSubscription) return 'App notification not enabled';
+  if (ch === 'email' && !c.emailVerified) return 'Email unverified';
+  if (ch === 'whatsapp' && (!rp.whatsappOptInAt || rp.whatsappOptOutAt)) return 'WhatsApp not opted in';
+  return null;
+}
+
+function renderNoChannelClients() {
+  const clients = state.adminClients || [];
+  const broken = clients
+    .map((c) => ({ client: c, reason: getClientNoChannelReason(c) }))
+    .filter((x) => Boolean(x.reason));
+
+  const badge = $('#ad-no-channel-badge');
+  if (badge) {
+    badge.textContent = String(broken.length);
+    badge.classList.toggle('hidden', broken.length <= 0);
+  }
+  const panel = $('#ad-no-channel-panel');
+  const list = $('#ad-no-channel-list');
+  if (!panel || !list) return;
+  panel.classList.toggle('hidden', broken.length <= 0);
+  if (!broken.length) {
+    list.innerHTML = '';
+    return;
+  }
+  list.innerHTML = broken
+    .map(({ client, reason }) => {
+      const name = client.medical?.name || client.email;
+      const digits = String(client.medical?.telephone || '').replace(/[^\d]/g, '');
+      const waDigits = digits.length === 10 ? `91${digits}` : digits;
+      const msg = `Hi ${name}, please open the Diksha Studio app and turn on reminders (App notification or Email) so you don't miss your sessions.`;
+      const waLink = waDigits
+        ? `<a class="btn-table solid" href="https://wa.me/${escapeHtml(waDigits)}?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">WhatsApp</a>`
+        : '';
+      return `
+        <div class="med-kv">
+          <span>${escapeHtml(name)} · ${escapeHtml(reason)}</span>
+          ${waLink}
+        </div>`;
+    })
+    .join('');
+}
+
 async function loadAdminReminderLog(clientId) {
   const list = $('#ad-reminder-log-list');
   const infoEl = $('#ad-client-channel-info');
   const client = state.adminClients.find((c) => c.id === clientId);
   if (infoEl && client) {
     const rp = client.reminderPreferences || {};
-    const waStatus = rp.whatsappOptOutAt
-      ? 'Opted out (STOP)'
-      : rp.whatsappOptInAt
-        ? `Opted in (${rp.whatsappNumber || client.medical?.telephone || ''})`
-        : 'Not opted in';
-    infoEl.textContent = `Channel: ${String(rp.channel || 'push').toUpperCase()} · WhatsApp: ${waStatus}`;
+    const waEnabled = Boolean(window.__dikshaWaRemindersAvailable);
+    const waPart = waEnabled
+      ? ` · WhatsApp: ${rp.whatsappOptOutAt ? 'Opted out (STOP)' : rp.whatsappOptInAt ? `Opted in (${rp.whatsappNumber || ''})` : 'Not opted in'}`
+      : '';
+    infoEl.textContent = `Channel: ${String(rp.channel || 'push').toUpperCase()}${waPart}`;
   }
   if (!list) return;
   try {
@@ -545,6 +632,60 @@ function renderAdminInspector(client) {
     schedGrid.appendChild(card);
   });
 
+  const upcomingList = $('#ad-upcoming-sessions-list');
+  if (upcomingList) {
+    const upcoming = (client.sessions || []).filter((s) => s.status === 'scheduled').slice(0, 8);
+    upcomingList.innerHTML = upcoming.length
+      ? upcoming
+          .map(
+            (s) => `
+          <div class="med-kv">
+            <span>${escapeHtml(s.localDate)} · ${escapeHtml(s.title)}</span>
+            <div style="display:flex; gap:0.4rem;">
+              <button type="button" class="btn-table ad-move-sess-btn" data-sess-id="${escapeHtml(s.id)}" data-starts="${escapeHtml(s.startsAt)}">+1h</button>
+              <button type="button" class="btn-table ad-cancel-sess-btn" data-sess-id="${escapeHtml(s.id)}">Cancel</button>
+            </div>
+          </div>`
+          )
+          .join('')
+      : '<div class="med-kv"><span>UPCOMING</span><strong>No scheduled sessions.</strong></div>';
+
+    $$('.ad-move-sess-btn', upcomingList).forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        try {
+          const nextIso = new Date(new Date(btn.dataset.starts).getTime() + 3600 * 1000).toISOString();
+          await api(`/api/admin/sessions/${encodeURIComponent(btn.dataset.sessId)}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ startsAt: nextIso }),
+          });
+          const list = await api('/api/admin/clients');
+          state.adminClients = list.clients || [];
+          renderAdminDashboard();
+          showToast('SESSION MOVED', 'Moved +1 hour and notified client.');
+        } catch (err) {
+          showToast('ERROR', err.message);
+        }
+      });
+    });
+
+    $$('.ad-cancel-sess-btn', upcomingList).forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        try {
+          await api(`/api/admin/sessions/${encodeURIComponent(btn.dataset.sessId)}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ status: 'cancelled' }),
+          });
+          const list = await api('/api/admin/clients');
+          state.adminClients = list.clients || [];
+          renderAdminDashboard();
+          showToast('SESSION CANCELLED', 'Cancelled session and notified client.');
+        } catch (err) {
+          showToast('ERROR', err.message);
+        }
+      });
+    });
+  }
+
   loadAdminReminderLog(client.id);
 }
 
@@ -633,6 +774,7 @@ async function loadAdminVerificationQueue() {
 
 export function renderAdminDashboard() {
   if (state.role !== 'admin') return;
+  renderNoChannelClients();
   const clients = state.adminClients || [];
   const query = ($('#ad-search-input')?.value || '').trim().toLowerCase();
   const filtered = clients.filter((c) => {
@@ -861,6 +1003,7 @@ export function initAdminApp() {
       }
       if (tab === 'settings') {
         loadAdminDeliveryHealth();
+        loadAdminClips();
       }
     });
   });
@@ -901,6 +1044,53 @@ export function initAdminApp() {
       adminLeadTemplates = res.templates || adminLeadTemplates;
       renderAdminLeads();
       showToast('TEMPLATES SAVED', 'WhatsApp callback templates updated.');
+    } catch (err) {
+      showToast('ERROR', err.message);
+    }
+  });
+
+  $('#ad-add-oneoff-btn')?.addEventListener('click', async () => {
+    if (!state.selectedAdminClientId) return;
+    const title = ($('#ad-oneoff-title')?.value || '').trim();
+    const dtVal = $('#ad-oneoff-datetime')?.value || '';
+    const clipId = $('#ad-oneoff-clip')?.value || undefined;
+    if (!title || !dtVal) {
+      showToast('MISSING FIELDS', 'Enter a title and date/time.');
+      return;
+    }
+    try {
+      await api(`/api/admin/clients/${state.selectedAdminClientId}/sessions`, {
+        method: 'POST',
+        body: JSON.stringify({
+          title,
+          startsAt: new Date(dtVal).toISOString(),
+          clipId,
+          notifyClient: true,
+        }),
+      });
+      const list = await api('/api/admin/clients');
+      state.adminClients = list.clients || [];
+      renderAdminDashboard();
+      showToast('SESSION ADDED', 'One-off session scheduled and client notified.');
+    } catch (err) {
+      showToast('ERROR', err.message);
+    }
+  });
+
+  $('#ad-clip-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await api('/api/admin/clips', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: ($('#ad-clip-title')?.value || '').trim(),
+          videoUrl: ($('#ad-clip-url')?.value || '').trim(),
+          cues: ($('#ad-clip-cues')?.value || '').trim(),
+        }),
+      });
+      e.target.reset();
+      await loadAdminClips();
+      showToast('CLIP SAVED', 'Workout clip added to library.');
     } catch (err) {
       showToast('ERROR', err.message);
     }

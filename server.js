@@ -16,6 +16,8 @@ const {
   deleteAccountSchema,
   adminUpdateClientSchema,
   adminSessionPatchSchema,
+  adminOneOffSessionSchema,
+  adminClipSchema,
   leadSchema,
   adminLeadPatchSchema,
   adminLeadTemplatesSchema,
@@ -29,10 +31,11 @@ const {
 const { getPublicVapidKey } = require('./lib/reminders/push');
 const { isEmailRemindersConfigured } = require('./lib/reminders/email');
 const { buildSessionsIcs } = require('./lib/reminders/ics');
-const { evaluateDueReminders, sendReminderToClient } = require('./lib/reminders/scheduler');
+const { evaluateDueReminders, sendReminderToClient, dispatchReminder } = require('./lib/reminders/scheduler');
 const {
   getWhatsAppConfig,
   isWhatsAppConfigured,
+  isWhatsAppRemindersEnabled,
   normalizeToWhatsAppDigits,
   sendStopConfirmation,
   verifyWhatsAppSignature,
@@ -86,6 +89,9 @@ const {
   clientCompleteSession,
   adminPatchSession,
   getPendingSessionsForAdmin,
+  topUpUpcomingSessions,
+  adminCreateOneOffSession,
+  ensureDefaultClips,
 } = require('./db/repositories/sessionsRepo');
 const {
   toggleChecklistItem,
@@ -289,6 +295,7 @@ async function createApp(dbOptions = {}) {
     const reminders = await evaluateDueReminders(db, new Date(), { quote: getDailyQuote(), windowMinutes: 10 });
     await retryPendingLeadNotifications(db, dbOptions.leadNotifyAdapters || {}).catch(() => []);
     await markPastSessionsMissed(db);
+    await topUpUpcomingSessions(db, 8).catch(() => 0);
     let weeklyAwards = [];
     const utcNow = new Date();
     const isNightlyWindow = utcNow.getUTCHours() === 1 && utcNow.getUTCMinutes() < 15;
@@ -369,7 +376,7 @@ async function createApp(dbOptions = {}) {
             quote: getDailyQuote(),
             trainerWhatsapp: process.env.TRAINER_WHATSAPP || '',
             turnstileSiteKey: process.env.TURNSTILE_SITE_KEY || '',
-            whatsappRemindersAvailable: isWhatsAppConfigured(),
+            whatsappRemindersAvailable: isWhatsAppRemindersEnabled(),
           });
         }
 
@@ -875,7 +882,103 @@ async function createApp(dbOptions = {}) {
             const sessionId = decodeURIComponent(sessPatchMatch[1]);
             const patch = parseWithSchema(adminSessionPatchSchema, await readBody(req));
             const updated = await adminPatchSession(db, sessionId, patch, session.userId, ip);
+            if (updated && (patch.startsAt || patch.status === 'cancelled')) {
+              const clientRow = await db.get(
+                `SELECT u.id, u.email, u.name, u.timezone, rp.*
+                 FROM users u
+                 JOIN reminder_preferences rp ON rp.client_id = u.id
+                 WHERE u.id = ?`,
+                [updated.client_id]
+              );
+              if (clientRow) {
+                const kind = patch.status === 'cancelled' ? 'session_cancelled' : 'session_moved';
+                const title = patch.status === 'cancelled'
+                  ? `Session cancelled: ${updated.title}`
+                  : `Session moved: ${updated.title}`;
+                const body = patch.status === 'cancelled'
+                  ? 'Diksha updated your schedule. Open the app for details.'
+                  : `New time: ${new Date(patch.startsAt).toLocaleString('en-IN', { timeZone: clientRow.timezone || 'Asia/Kolkata' })}`;
+                await dispatchReminder(
+                  db,
+                  clientRow,
+                  clientRow,
+                  kind,
+                  `${sessionId}:${Date.now()}`,
+                  { title, body, url: `${getSiteUrl()}/app`, clipTitle: updated.title },
+                  dbOptions.reminderAdapters || {}
+                ).catch(() => {});
+              }
+            }
             return sendJson(res, 200, { session: updated });
+          }
+
+          if (req.method === 'GET' && pathname === '/api/admin/clips') {
+            await ensureDefaultClips(db);
+            const clips = await db.all('SELECT * FROM clips ORDER BY created_at DESC');
+            return sendJson(res, 200, { clips });
+          }
+
+          if (req.method === 'POST' && pathname === '/api/admin/clips') {
+            await ensureDefaultClips(db);
+            const body = parseWithSchema(adminClipSchema, await readBody(req));
+            const nowIso = new Date().toISOString();
+            const id = body.id || `clip-${randomToken(6)}`;
+            const existing = await db.get('SELECT id FROM clips WHERE id = ?', [id]);
+            if (existing) {
+              await db.run(
+                'UPDATE clips SET title = ?, preset_key = ?, video_url = ?, duration_sec = ?, cues = ? WHERE id = ?',
+                [body.title, body.presetKey, body.videoUrl, body.durationSec, body.cues, id]
+              );
+            } else {
+              await db.run(
+                `INSERT INTO clips (id, title, preset_key, video_url, thumbnail_url, duration_sec, cues, is_rest_day, created_at)
+                 VALUES (?, ?, ?, ?, '', ?, ?, 0, ?)`,
+                [id, body.title, body.presetKey, body.videoUrl, body.durationSec, body.cues, nowIso]
+              );
+            }
+            const clip = await db.get('SELECT * FROM clips WHERE id = ?', [id]);
+            return sendJson(res, existing ? 200 : 201, { clip });
+          }
+
+          const adminClipDelMatch = pathname.match(/^\/api\/admin\/clips\/([^/]+)$/);
+          if (adminClipDelMatch && req.method === 'DELETE') {
+            const clipId = decodeURIComponent(adminClipDelMatch[1]);
+            const info = await db.run('DELETE FROM clips WHERE id = ?', [clipId]);
+            if (info.changes === 0) return sendJson(res, 404, { error: 'Clip not found' });
+            return sendJson(res, 200, { deleted: true });
+          }
+
+          const adminOneOffMatch = pathname.match(/^\/api\/admin\/clients\/([^/]+)\/sessions$/);
+          if (adminOneOffMatch && req.method === 'POST') {
+            const clientId = decodeURIComponent(adminOneOffMatch[1]);
+            const data = parseWithSchema(adminOneOffSessionSchema, await readBody(req));
+            const created = await adminCreateOneOffSession(db, clientId, data, session.userId, ip);
+            if (data.notifyClient !== false && created) {
+              const clientRow = await db.get(
+                `SELECT u.id, u.email, u.name, u.timezone, rp.*
+                 FROM users u
+                 JOIN reminder_preferences rp ON rp.client_id = u.id
+                 WHERE u.id = ?`,
+                [clientId]
+              );
+              if (clientRow) {
+                await dispatchReminder(
+                  db,
+                  clientRow,
+                  clientRow,
+                  'session_added',
+                  created.id,
+                  {
+                    title: `New session added: ${created.title}`,
+                    body: `Scheduled for ${new Date(created.starts_at).toLocaleString('en-IN', { timeZone: clientRow.timezone || 'Asia/Kolkata' })}`,
+                    url: `${getSiteUrl()}/app`,
+                    clipTitle: created.title,
+                  },
+                  dbOptions.reminderAdapters || {}
+                ).catch(() => {});
+              }
+            }
+            return sendJson(res, 201, { session: created });
           }
 
           const adminExcelMatch = pathname.match(/^\/api\/admin\/(?:clients\/([^/]+)\/(?:excel|export-excel)|export\/client\/([^/]+))$/);
@@ -967,7 +1070,7 @@ async function createApp(dbOptions = {}) {
               emailConfigured: emailCfg.configured,
               emailReason: emailCfg.reason,
               pushConfigured: vapidConfigured,
-              whatsappConfigured: waCfg,
+              ...(process.env.WHATSAPP_REMINDERS_ENABLED === '1' ? { whatsappConfigured: waCfg } : {}),
               lastSuccessAt: lastSuccess?.sent_at || null,
               lastSuccessChannel: lastSuccess?.channel || null,
               lastErrorAt: lastErr?.sent_at || null,
