@@ -28,7 +28,9 @@ const {
   checklistXpSchema,
   challengeCreateSchema,
 } = require('./lib/validation');
-const { getPublicVapidKey } = require('./lib/reminders/push');
+const pushLib = require('./lib/reminders/push');
+const getPublicVapidKey =
+  pushLib.getPublicVapidKey || pushLib.default?.getPublicVapidKey || (() => process.env.VAPID_PUBLIC_KEY || '');
 const { isEmailRemindersConfigured } = require('./lib/reminders/email');
 const { buildSessionsIcs } = require('./lib/reminders/ics');
 const { evaluateDueReminders, sendReminderToClient, dispatchReminder } = require('./lib/reminders/scheduler');
