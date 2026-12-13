@@ -1094,7 +1094,8 @@ async function runTests() {
       assert.equal(lbInit.top10.length, 0);
       assert.equal(lbInit.viewerStatus.optedIn, false);
 
-      // Both opt in with aliases
+      // Both verify email and opt in with aliases
+      app.db.prepare('UPDATE users SET email_verified = 1 WHERE id IN (?, ?)').run(c1.user.id, c2.user.id);
       await fetch(`${base}/api/clients/${c1.user.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(c1.cookies), 'X-CSRF-Token': c1.cookies.diksha_csrf },
@@ -1275,6 +1276,7 @@ async function runTests() {
       assert.equal(countAfter, countBefore);
 
       // Leaderboard tie-breaks (same consistency score -> higher streak wins; equal streak -> earlier join wins) + Month board
+      app.db.prepare('UPDATE users SET email_verified = 1 WHERE id IN (?, ?)').run(u1.user.id, u2.user.id);
       await fetch(`${base}/api/clients/${u1.user.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(u1.cookies), 'X-CSRF-Token': u1.cookies.diksha_csrf },
@@ -1623,6 +1625,7 @@ async function runTests() {
       });
       assert.equal(istSu.status, 201);
       const istCid = (await istSu.json()).user.id;
+      app.db.prepare('UPDATE users SET email_verified = 1 WHERE id = ?').run(istCid);
       const istCookies = extractCookies(istSu.headers.getSetCookie());
       await fetch(`${base}/api/clients/${istCid}/reminder-preferences`, {
         method: 'PUT',
@@ -2080,6 +2083,7 @@ async function runTests() {
       assert.equal(su.status, 201);
       const suJson = await su.json();
       const cid = suJson.user.id;
+      app.db.prepare('UPDATE users SET email_verified = 1 WHERE id = ?').run(cid);
       const cookies = extractCookies(su.headers.getSetCookie());
       assert.equal(suJson.user.reminderPreferences.emailEnabled, false, 'Email must be OFF by default');
       assert.equal(suJson.user.reminderPreferences.preSessionEnabled, false, 'Pre-session must be OFF by default');
@@ -2331,6 +2335,7 @@ async function runTests() {
       assert.equal(su.status, 201);
       const suJson = await su.json();
       const cid = suJson.user.id;
+      app.db.prepare('UPDATE users SET email_verified = 1 WHERE id = ?').run(cid);
       const cookies = extractCookies(su.headers.getSetCookie());
       assert.equal(suJson.user.reminderPreferences.channel, 'push');
       assert.equal(suJson.user.reminderPreferences.hasPushSubscription, false);
@@ -2357,7 +2362,8 @@ async function runTests() {
       const afterTopUp = await app.db.all('SELECT id FROM sessions WHERE client_id = ?', [cid]);
       assert.ok(afterTopUp.length >= 14, 'Expected ~16 sessions over 8 weeks for 2 days/week');
 
-      // Switch to email -> sends exactly 1 message on a normal session day
+      // Switch to email (with verified email) -> sends exactly 1 message on a normal session day
+      app.db.prepare('UPDATE users SET email_verified = 1 WHERE id = ?').run(cid);
       await fetch(`${base}/api/clients/${cid}/reminder-preferences`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(cookies), 'X-CSRF-Token': cookies.diksha_csrf },
@@ -2406,6 +2412,188 @@ async function runTests() {
       app.server.close();
       await app.db.close();
       fs.rmSync(s16Dir, { recursive: true, force: true });
+      process.env = prevEnv;
+    }
+  }
+
+  // 17. Incomplete HC guard, real email verification, soft gates, fix-email, password reset & session invalidation
+  {
+    const prevEnv = { ...process.env };
+    const s17Dir = makeTempDir('diksha-s17-');
+    process.env.SEED_DEMO = '0';
+    process.env.ADMIN_EMAIL = 'coach@example.com';
+    process.env.ADMIN_PASSWORD = 'StrongAdminPassword!123';
+    process.env.DATA_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+    process.env.SITE_URL = 'https://diksha-fitness.vercel.app';
+    delete process.env.RESEND_API_KEY;
+    delete process.env.MAIL_FROM;
+    delete process.env.SMTP_HOST;
+
+    const sentMails = [];
+    const app = await createApp({
+      dataDir: s17Dir,
+      disableScheduler: true,
+      mailAdapters: {
+        sendEmail: async (m) => {
+          sentMails.push(m);
+          return { ok: true, messageId: `m-${sentMails.length}` };
+        },
+      },
+    });
+    await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
+    const { port } = app.server.address();
+    const base = `http://127.0.0.1:${port}`;
+
+    try {
+      // Admin delivery-health shows transactionalMailConfigured=false when mail env vars are unset
+      const admLogin = await fetch(`${base}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'coach@example.com', password: 'StrongAdminPassword!123' }),
+      });
+      const admCookies = extractCookies(admLogin.headers.getSetCookie());
+      const dh = await (await fetch(`${base}/api/admin/delivery-health`, { headers: { Cookie: cookieHeader(admCookies) } })).json();
+      assert.equal(dh.transactionalMailConfigured, false);
+
+      // Sign up quick client -> verification email sent with /verify-email?token=...
+      const su = await fetch(`${base}/api/auth/signup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ quickSignup: true, name: 'Neha K', email: 'neha.typo@example.com', password: 'NehaPassword#2026' }),
+      });
+      assert.equal(su.status, 201);
+      const suJson = await su.json();
+      const cid = suJson.user.id;
+      const cookies = extractCookies(su.headers.getSetCookie());
+      assert.equal(suJson.user.emailVerified, false);
+      assert.equal(suJson.user.healthCheckComplete, false);
+      assert.equal(sentMails.length, 1);
+      assert.ok(sentMails[0].devUrl.includes('/verify-email?token='));
+
+      // Incomplete health check blocks both client session confirmation and admin session verification
+      const sessId = suJson.user.sessions[0].id;
+      const clCompRes = await fetch(`${base}/api/clients/${cid}/sessions/${sessId}/complete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(cookies), 'X-CSRF-Token': cookies.diksha_csrf },
+        body: JSON.stringify({}),
+      });
+      assert.equal(clCompRes.status, 403);
+      const admVerRes = await fetch(`${base}/api/admin/sessions/${sessId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(admCookies), 'X-CSRF-Token': admCookies.diksha_csrf },
+        body: JSON.stringify({ status: 'completed' }),
+      });
+      assert.equal(admVerRes.status, 403);
+
+      // Soft gates while unverified: leaderboard opt-in rejected (403), password reset sends nothing
+      const lbGate = await fetch(`${base}/api/clients/${cid}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(cookies), 'X-CSRF-Token': cookies.diksha_csrf },
+        body: JSON.stringify({ leaderboardOptIn: true, displayAlias: 'NehaGate' }),
+      });
+      assert.equal(lbGate.status, 403);
+
+      await fetch(`${base}/api/auth/request-password-reset`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'neha.typo@example.com' }),
+      });
+      assert.equal(sentMails.length, 1, 'Unverified account must not receive password reset email');
+
+      // Fix mistyped email once -> succeeds and sends new verification link; 2nd fix fails (403)
+      const fix1 = await fetch(`${base}/api/clients/${cid}/email`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(cookies), 'X-CSRF-Token': cookies.diksha_csrf },
+        body: JSON.stringify({ email: 'neha.real@example.com' }),
+      });
+      assert.equal(fix1.status, 200);
+      assert.equal(sentMails.length, 2);
+      const verifyToken = new URL(sentMails[1].devUrl).searchParams.get('token');
+
+      const fix2 = await fetch(`${base}/api/clients/${cid}/email`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(cookies), 'X-CSRF-Token': cookies.diksha_csrf },
+        body: JSON.stringify({ email: 'neha.third@example.com' }),
+      });
+      assert.equal(fix2.status, 403);
+
+      // Verify email token works once, and reused token fails (400)
+      const vOk = await fetch(`${base}/api/auth/verify-email`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: verifyToken }),
+      });
+      assert.equal(vOk.status, 200);
+      const vReuse = await fetch(`${base}/api/auth/verify-email`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: verifyToken }),
+      });
+      assert.equal(vReuse.status, 400);
+
+      // Expired verification token fails (400)
+      const expTok = await app.db.run(
+        "INSERT INTO email_verifications (id, user_id, token_hash, expires_at, verified_at, created_at) VALUES ('emv-exp', ?, ?, '2020-01-01T00:00:00.000Z', NULL, '2020-01-01T00:00:00.000Z')",
+        [cid, require('../lib/crypto').sha256('expired-v-tok')]
+      );
+      assert.ok(expTok);
+      const vExp = await fetch(`${base}/api/auth/verify-email`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: 'expired-v-tok' }),
+      });
+      assert.equal(vExp.status, 400);
+
+      // Password reset on verified email sends link, works once, invalidates old sessions, and rate limits after 5
+      const resetReq = await fetch(`${base}/api/auth/request-password-reset`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'neha.real@example.com' }),
+      });
+      assert.equal(resetReq.status, 200);
+      assert.equal(sentMails.length, 3);
+      assert.ok(sentMails[2].devUrl.includes('/reset-password?token='));
+      const resetToken = new URL(sentMails[2].devUrl).searchParams.get('token');
+
+      const resetApply = await fetch(`${base}/api/auth/reset-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: resetToken, newPassword: 'NehaNewPassword#99' }),
+      });
+      assert.equal(resetApply.status, 200);
+
+      // Reusing reset token fails (400)
+      const resetReuse = await fetch(`${base}/api/auth/reset-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: resetToken, newPassword: 'AnotherPassword#99' }),
+      });
+      assert.equal(resetReuse.status, 400);
+
+      // Old session cookie is invalidated (401)
+      const meAfterReset = await fetch(`${base}/api/me`, { headers: { Cookie: cookieHeader(cookies) } });
+      assert.equal(meAfterReset.status, 401);
+
+      // Rate limit password reset after 5 requests (we sent 2 so far: 1 unverified + 1 verified; send 3 more, 6th = 429)
+      for (let i = 0; i < 3; i++) {
+        const r = await fetch(`${base}/api/auth/request-password-reset`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: 'neha.real@example.com' }),
+        });
+        assert.equal(r.status, 200);
+      }
+      const resetRl = await fetch(`${base}/api/auth/request-password-reset`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'neha.real@example.com' }),
+      });
+      assert.equal(resetRl.status, 429);
+    } finally {
+      app.server.closeAllConnections?.();
+      app.server.close();
+      await app.db.close();
+      fs.rmSync(s17Dir, { recursive: true, force: true });
       process.env = prevEnv;
     }
   }

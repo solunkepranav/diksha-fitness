@@ -7,7 +7,7 @@
     bootView = 'client';
   } else if (path === '/admin' || view === 'admin') {
     bootView = 'admin';
-  } else if (path === '/login' || path === '/join' || path === '/signup' || view === 'auth') {
+  } else if (path === '/login' || path === '/join' || path === '/signup' || path === '/verify-email' || path === '/reset-password' || view === 'auth') {
     bootView = 'auth';
   }
 

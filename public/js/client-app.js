@@ -16,6 +16,11 @@ import {
 import { renderWeightChart } from './weight-chart.js?v=8';
 
 let clientWired = false;
+let obLauncher = null;
+
+export function openOnboardingWizard() {
+  obLauncher?.();
+}
 let obHistoryHandler = null;
 
 export function syncOnboardingHistoryState(popState) {
@@ -619,6 +624,15 @@ export function renderClientDashboard() {
   const clrBanner = $('#cd-clearance-notice');
   if (clrBanner) clrBanner.classList.toggle('hidden', !client.needsClearance);
 
+  const verBanner = $('#cd-verify-email-banner');
+  if (verBanner) {
+    verBanner.classList.toggle('hidden', Boolean(client.emailVerified));
+    if (!client.emailVerified) {
+      const sub = $('#cd-verify-email-sub');
+      if (sub) sub.textContent = `Sent to ${client.email}. Verify your email to enable email reminders, leaderboard, and password reset.`;
+    }
+  }
+
   const hcCard = $('#cd-finish-healthcheck-card');
   if (hcCard) {
     const done = Boolean(client.healthCheckComplete);
@@ -1136,6 +1150,7 @@ export function initClientApp({ onAccountDeleted }) {
     showObStep(obState.step, { historyMode: 'push' });
   }
 
+  obLauncher = openOnboardingWizard;
   $('#btn-open-onboarding')?.addEventListener('click', openOnboardingWizard);
   const closeObAll = () => {
     closeModalDomOnly('onboarding-wizard-modal');
@@ -1560,6 +1575,37 @@ export function initClientApp({ onAccountDeleted }) {
   $('#close-reminder-sheet')?.addEventListener('click', closeRemSheet);
   $('#reminder-sheet-modal')?.addEventListener('click', (e) => {
     if (e.target.id === 'reminder-sheet-modal') closeRemSheet();
+  });
+
+  $('#cd-resend-verify-btn')?.addEventListener('click', async () => {
+    try {
+      await api('/api/auth/resend-verification', { method: 'POST', body: JSON.stringify({}) });
+      showToast('EMAIL SENT', 'Verification link sent. Check your inbox.');
+    } catch (err) {
+      showToast('ERROR', err.message);
+    }
+  });
+
+  $('#cd-fix-email-toggle-btn')?.addEventListener('click', () => {
+    $('#cd-fix-email-form')?.classList.toggle('hidden');
+  });
+
+  $('#cd-fix-email-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!state.user) return;
+    try {
+      const email = ($('#cd-fix-email-input')?.value || '').trim();
+      const res = await api(`/api/clients/${state.user.id}/email`, {
+        method: 'PUT',
+        body: JSON.stringify({ email }),
+      });
+      state.user = res.client;
+      $('#cd-fix-email-form')?.classList.add('hidden');
+      renderClientDashboard();
+      showToast('EMAIL UPDATED', `Verification link sent to ${email}.`);
+    } catch (err) {
+      showToast('ERROR', err.message);
+    }
   });
 
   $('#cd-push-dismiss-btn')?.addEventListener('click', () => {

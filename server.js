@@ -64,6 +64,11 @@ const {
   verifyTurnstile,
 } = require('./lib/leads');
 const {
+  isMailConfigured,
+  sendVerificationEmail,
+  sendPasswordResetEmail,
+} = require('./lib/mail');
+const {
   writeAuditLog,
   createAuthSession,
   getAuthSession,
@@ -71,6 +76,7 @@ const {
   authenticateCredentials,
   createPasswordReset,
   consumePasswordReset,
+  createEmailVerification,
   verifyEmailToken,
 } = require('./db/repositories/usersRepo');
 const {
@@ -290,6 +296,20 @@ function stripAdminOnlyFields(client) {
 
 async function createApp(dbOptions = {}) {
   const { db, dialect, dataDir, dbPath, backupDatabase } = await initDb(dbOptions);
+
+  async function checkScopedRateLimit(scope, bucketKey, maxPerHour) {
+    const oneHourAgo = new Date(Date.now() - 3600 * 1000).toISOString();
+    const row = await db.get(
+      'SELECT COUNT(*) AS c FROM rate_limits WHERE scope = ? AND bucket_key = ? AND created_at >= ?',
+      [scope, bucketKey, oneHourAgo]
+    );
+    if (Number(row?.c || 0) >= maxPerHour) return false;
+    await db.run(
+      'INSERT INTO rate_limits (id, scope, bucket_key, created_at) VALUES (?, ?, ?, ?)',
+      [`rl-${randomToken(6)}`, scope, bucketKey, new Date().toISOString()]
+    );
+    return true;
+  }
 
   async function runCronMaintenance(opts = {}) {
     const reminders = await evaluateDueReminders(db, new Date(), { quote: getDailyQuote(), windowMinutes: 10 });
@@ -603,12 +623,36 @@ async function createApp(dbOptions = {}) {
           const body = parseWithSchema(schema, rawBody);
           const client = stripAdminOnlyFields(await createClient(db, body));
           const { rawToken, csrfToken } = await createAuthSession(db, client.id);
+          const rawVerifyToken = await createEmailVerification(db, client.id);
+          const verifyUrl = `${getSiteUrl()}/verify-email?token=${encodeURIComponent(rawVerifyToken)}`;
+          await sendVerificationEmail(
+            { to: client.email, name: client.medical?.name || '', verifyUrl },
+            dbOptions.mailAdapters || {}
+          ).catch(() => {});
           return sendJson(
             res,
             201,
             { role: 'client', user: client, csrfToken },
             { 'Set-Cookie': buildAuthCookies(req, rawToken, csrfToken) }
           );
+        }
+
+        if (req.method === 'POST' && pathname === '/api/auth/resend-verification') {
+          if (!session) return sendJson(res, 401, { error: 'Unauthorized' });
+          const userRow = await db.get('SELECT id, email, name, email_verified FROM users WHERE id = ?', [session.userId]);
+          if (!userRow) return sendJson(res, 404, { error: 'User not found' });
+          if (userRow.email_verified) return sendJson(res, 200, { ok: true, alreadyVerified: true });
+          const allowed = await checkScopedRateLimit('resend_verify', userRow.id, 3);
+          if (!allowed) {
+            return sendJson(res, 429, { error: 'Too many verification emails requested. Please try again in an hour.' });
+          }
+          const rawVerifyToken = await createEmailVerification(db, userRow.id);
+          const verifyUrl = `${getSiteUrl()}/verify-email?token=${encodeURIComponent(rawVerifyToken)}`;
+          const mailRes = await sendVerificationEmail(
+            { to: userRow.email, name: userRow.name, verifyUrl },
+            dbOptions.mailAdapters || {}
+          );
+          return sendJson(res, 200, { ok: true, sent: Boolean(mailRes?.ok) });
         }
 
         if (req.method === 'POST' && pathname === '/api/auth/logout') {
@@ -618,22 +662,35 @@ async function createApp(dbOptions = {}) {
 
         if (req.method === 'POST' && pathname === '/api/auth/request-password-reset') {
           const { email } = await readBody(req);
-          const user = await db.get('SELECT id FROM users WHERE email = ?', [String(email || '').trim().toLowerCase()]);
-          if (user) {
-            await createPasswordReset(db, user.id, 24);
+          const normEmail = String(email || '').trim().toLowerCase();
+          const ipAllowed = await checkScopedRateLimit('pw_reset_ip', hashIp(ip), 5);
+          const emailAllowed = normEmail ? await checkScopedRateLimit('pw_reset_email', normEmail, 5) : true;
+          if (!ipAllowed || !emailAllowed) {
+            return sendJson(res, 429, { error: 'Too many password reset requests. Please try again in an hour.' });
+          }
+          const user = normEmail
+            ? await db.get('SELECT id, name, email, email_verified FROM users WHERE LOWER(email) = LOWER(?)', [normEmail])
+            : null;
+          if (user && user.email_verified) {
+            const rawResetToken = await createPasswordReset(db, user.id, 1);
+            const resetUrl = `${getSiteUrl()}/reset-password?token=${encodeURIComponent(rawResetToken)}`;
+            await sendPasswordResetEmail(
+              { to: user.email, name: user.name, resetUrl },
+              dbOptions.mailAdapters || {}
+            ).catch(() => {});
           }
           // Always return 200 to prevent account enumeration
-          return sendJson(res, 200, { ok: true });
+          return sendJson(res, 200, { ok: true, message: 'If that email exists, we sent a link.' });
         }
 
         if (req.method === 'POST' && pathname === '/api/auth/reset-password') {
           const { token, newPassword } = await readBody(req);
-          if (!token || String(newPassword || '').length < 10) {
-            return sendJson(res, 400, { error: 'Valid reset token and password (min 10 chars) required.' });
+          if (!token || String(newPassword || '').length < 10 || String(newPassword || '').length > 128) {
+            return sendJson(res, 400, { error: 'Valid reset token and password (10–128 chars) required.' });
           }
           const result = await consumePasswordReset(db, token, String(newPassword));
           if (!result.ok) return sendJson(res, 400, { error: result.error });
-          return sendJson(res, 200, { ok: true });
+          return sendJson(res, 200, { ok: true }, { 'Set-Cookie': buildAuthCookies(req, '', '', true) });
         }
 
         if (req.method === 'POST' && pathname === '/api/auth/verify-email') {
@@ -1069,6 +1126,7 @@ async function createApp(dbOptions = {}) {
             return sendJson(res, 200, {
               emailConfigured: emailCfg.configured,
               emailReason: emailCfg.reason,
+              transactionalMailConfigured: isMailConfigured(),
               pushConfigured: vapidConfigured,
               ...(process.env.WHATSAPP_REMINDERS_ENABLED === '1' ? { whatsappConfigured: waCfg } : {}),
               lastSuccessAt: lastSuccess?.sent_at || null,
@@ -1169,10 +1227,56 @@ async function createApp(dbOptions = {}) {
             return sendJson(res, 200, { client: stripAdminOnlyFields(existing) });
           }
 
+          if (req.method === 'PUT' && subRoute === 'email') {
+            if (existing.emailVerified) {
+              return sendJson(res, 400, { error: 'Email is already verified.' });
+            }
+            const fixCount = await db.get(
+              "SELECT COUNT(*) AS c FROM audit_log WHERE actor_id = ? AND action = 'CLIENT_FIX_EMAIL'",
+              [clientId]
+            );
+            if (Number(fixCount?.c || 0) >= 1) {
+              return sendJson(res, 403, { error: 'Email can only be corrected once before verification.' });
+            }
+            const body = await readBody(req);
+            const newEmail = String(body?.email || '').trim().toLowerCase();
+            if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail) || newEmail.length > 160) {
+              return sendJson(res, 400, { error: 'Please enter a valid email address.' });
+            }
+            const conflict = await db.get('SELECT id FROM users WHERE LOWER(email) = LOWER(?) AND id <> ?', [newEmail, clientId]);
+            if (conflict) {
+              return sendJson(res, 409, { error: 'That email address is already in use.' });
+            }
+            await db.run('UPDATE users SET email = ?, updated_at = ? WHERE id = ?', [
+              newEmail,
+              new Date().toISOString(),
+              clientId,
+            ]);
+            await db.run('DELETE FROM email_verifications WHERE user_id = ?', [clientId]);
+            const rawVerifyToken = await createEmailVerification(db, clientId);
+            const verifyUrl = `${getSiteUrl()}/verify-email?token=${encodeURIComponent(rawVerifyToken)}`;
+            await sendVerificationEmail(
+              { to: newEmail, name: existing.medical?.name || '', verifyUrl },
+              dbOptions.mailAdapters || {}
+            ).catch(() => {});
+            await writeAuditLog(db, {
+              actorId: session.userId,
+              actorRole: session.role,
+              action: 'CLIENT_FIX_EMAIL',
+              targetClientId: clientId,
+              meta: { newEmail },
+              ip,
+            });
+            return sendJson(res, 200, { client: stripAdminOnlyFields(await getClientFull(db, clientId)) });
+          }
+
           if (req.method === 'PUT' && subRoute === '') {
             const body = await readBody(req);
             if (session.role === 'client') {
               const patch = parseWithSchema(clientSelfUpdateSchema, body);
+              if (patch.leaderboardOptIn === true && !existing.emailVerified) {
+                return sendJson(res, 403, { error: 'Please verify your email before joining the leaderboard.' });
+              }
               const updated = stripAdminOnlyFields(await updateClientSelf(db, clientId, patch));
               return sendJson(res, 200, { client: updated });
             }
@@ -1343,6 +1447,7 @@ async function createApp(dbOptions = {}) {
         return sendJson(res, 404, { error: 'API route not found' });
       } catch (err) {
         const status = Number(err.status) || 500;
+        if (status >= 500) console.error('[API 500]', pathname, err);
         return sendJson(res, status, { error: err.message || 'Internal server error' });
       }
     }

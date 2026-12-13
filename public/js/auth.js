@@ -3,20 +3,102 @@ import { $, api, getCookie, showToast, state, syncHistory } from './core.js?v=8'
 let authWired = false;
 
 export function setAuthTab(tabName, { push = false, replace = false } = {}) {
-  const normalized = tabName === 'signup' ? 'signup' : 'login';
+  const normalized = ['signup', 'verify', 'reset'].includes(tabName) ? tabName : 'login';
   state.activeAuthTab = normalized;
+  const isFormTab = normalized === 'login' || normalized === 'signup';
+  $('.auth-tabs')?.classList.toggle('hidden', !isFormTab);
   $('#tab-login-btn')?.classList.toggle('active', normalized === 'login');
   $('#tab-signup-btn')?.classList.toggle('active', normalized === 'signup');
   $('#panel-login')?.classList.toggle('hidden', normalized !== 'login');
   $('#panel-signup')?.classList.toggle('hidden', normalized !== 'signup');
+  $('#panel-verify')?.classList.toggle('hidden', normalized !== 'verify');
+  $('#panel-reset')?.classList.toggle('hidden', normalized !== 'reset');
+  if (normalized === 'verify') {
+    runEmailVerificationFromUrl();
+  }
   if (state.activeView === 'auth' && (push || replace)) {
     syncHistory({ view: 'auth', authTab: normalized }, { push, replace });
+  }
+}
+
+async function runEmailVerificationFromUrl() {
+  const titleEl = $('#verify-email-title');
+  const msgEl = $('#verify-email-msg');
+  const resendBtn = $('#verify-resend-btn');
+  const contBtn = $('#verify-continue-btn');
+  const token = new URLSearchParams(window.location.search).get('token') || '';
+  if (!token) {
+    if (titleEl) titleEl.textContent = 'Verification link invalid';
+    if (msgEl) msgEl.textContent = 'No verification token was found in the link.';
+    resendBtn?.classList.remove('hidden');
+    return;
+  }
+  try {
+    await api('/api/auth/verify-email', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    });
+    if (titleEl) titleEl.textContent = 'Email verified';
+    if (msgEl) msgEl.textContent = 'Your email is verified. Email reminders, leaderboard, and password reset are now enabled.';
+    resendBtn?.classList.add('hidden');
+    contBtn?.classList.remove('hidden');
+  } catch (err) {
+    if (titleEl) titleEl.textContent = 'Link expired or already used';
+    if (msgEl) msgEl.textContent = err.message || 'Please request a new verification email.';
+    resendBtn?.classList.remove('hidden');
+    contBtn?.classList.add('hidden');
   }
 }
 
 export function initAuth({ onAuthenticated, onBackHome }) {
   if (authWired) return;
   authWired = true;
+
+  $('#verify-continue-btn')?.addEventListener('click', () => {
+    window.location.href = state.user ? '/app' : '/login';
+  });
+
+  $('#verify-resend-btn')?.addEventListener('click', async () => {
+    try {
+      await api('/api/auth/resend-verification', { method: 'POST', body: JSON.stringify({}) });
+      showToast('EMAIL SENT', 'Check your inbox for a new verification link.');
+    } catch (err) {
+      showToast('SIGN IN FIRST', err.message || 'Sign in to resend your verification email.');
+    }
+  });
+
+  $('#reset-password-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const errEl = $('#rp-error');
+    const okEl = $('#rp-success');
+    errEl?.classList.add('hidden');
+    okEl?.classList.add('hidden');
+    const pw = $('#rp-new-password')?.value || '';
+    const cf = $('#rp-confirm-password')?.value || '';
+    if (pw.length < 10) {
+      if (errEl) { errEl.textContent = 'Password must be at least 10 characters.'; errEl.classList.remove('hidden'); }
+      return;
+    }
+    if (pw !== cf) {
+      if (errEl) { errEl.textContent = 'Passwords do not match.'; errEl.classList.remove('hidden'); }
+      return;
+    }
+    const token = new URLSearchParams(window.location.search).get('token') || '';
+    try {
+      await api('/api/auth/reset-password', {
+        method: 'POST',
+        body: JSON.stringify({ token, newPassword: pw }),
+      });
+      if (okEl) {
+        okEl.textContent = 'Password updated. All previous sessions have been signed out.';
+        okEl.classList.remove('hidden');
+      }
+      e.target.reset();
+      setTimeout(() => { setAuthTab('login', { replace: true }); }, 1400);
+    } catch (err) {
+      if (errEl) { errEl.textContent = err.message; errEl.classList.remove('hidden'); }
+    }
+  });
 
   $('#auth-back-btn')?.addEventListener('click', () => {
     if (state.sawPortfolio && window.history.length > 1) {

@@ -376,6 +376,10 @@ async function loadAdminDeliveryHealth() {
         : '';
       banner.classList.toggle('hidden', !noneReady);
     }
+    const txMailBanner = $('#ad-transactional-mail-banner');
+    if (txMailBanner) {
+      txMailBanner.classList.toggle('hidden', Boolean(h.transactionalMailConfigured));
+    }
 
     const rows = [];
     if (waEnabled) rows.push(['WhatsApp Cloud API', h.whatsappConfigured ? 'Configured' : 'Not configured']);
@@ -825,6 +829,7 @@ export function renderAdminDashboard() {
       <td><strong>${startW} → ${currW} kg</strong><br /><span class="mono-label dark">Target ${targetW} kg</span></td>
       <td>${c.gamification?.weeklySessionsCompleted || 0} / ${g.weeklySessionsTarget || 4} (${escapeHtml(g.preferredTime || '07:00 AM')})</td>
       <td>
+        ${!c.healthCheckComplete ? '<span class="flag-pill">INCOMPLETE HEALTH CHECK</span> ' : ''}
         ${c.needsClearance ? '<span class="flag-pill">NEEDS CLEARANCE</span> ' : ''}
         ${safety.map((sf) => `<span class="flag-pill">${escapeHtml(sf)}</span>`).join(' ')}
         ${flags.length ? `<span class="flag-pill clear">${flags.length} MED</span>` : '<span class="flag-pill clear">CLEAR</span>'}
@@ -858,6 +863,7 @@ export function renderAdminDashboard() {
           <button type="button" class="btn-table solid card-xlsx-btn">.xlsx</button>
         </div>
         <div class="admin-card-flags">
+          ${!c.healthCheckComplete ? '<span class="flag-pill">INCOMPLETE HEALTH CHECK</span>' : ''}
           ${c.needsClearance ? '<span class="flag-pill">CLEARANCE</span>' : ''}
           ${flags.length ? `<span class="flag-pill clear">${flags.length} flags</span>` : '<span class="flag-pill clear">Clear</span>'}
         </div>

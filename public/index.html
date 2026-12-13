@@ -285,7 +285,7 @@
           <form id="signup-form" class="card-panel" novalidate>
             <div class="onboard-step-head">
               <span class="section-kicker dark">Step 1 of 5</span>
-              <span class="mono-label dark">Create account</span>
+              <span class="mono-label dark">Account &middot; Goal &middot; About you &middot; Health check &middot; Consent</span>
             </div>
             <div class="mono-progress-bar small-mb">
               <div class="mono-progress-fill" style="width:20%"></div>
@@ -315,6 +315,40 @@
             <div class="login-links-row" style="justify-content:center;">
               <button type="button" class="text-link-dark" data-auth-tab="login">Already have an account? Sign in</button>
             </div>
+          </form>
+        </div>
+      </div>
+
+      <!-- EMAIL VERIFICATION VIEW -->
+      <div id="panel-verify" class="auth-panel hidden">
+        <div class="login-solo-wrap">
+          <div class="card-panel" id="verify-email-card">
+            <h1 class="auth-form-title" id="verify-email-title">Verifying your email...</h1>
+            <p class="muted-text" id="verify-email-msg">Please wait a moment.</p>
+            <div style="display:flex; gap:0.6rem; flex-wrap:wrap; margin-top:1rem;">
+              <button type="button" class="btn-solid-lg hidden" id="verify-resend-btn">Resend email</button>
+              <button type="button" class="btn-outline-lg hidden" id="verify-continue-btn">Continue to app</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- PASSWORD RESET VIEW -->
+      <div id="panel-reset" class="auth-panel hidden">
+        <div class="login-solo-wrap">
+          <form id="reset-password-form" class="card-panel" novalidate>
+            <h1 class="auth-form-title">Choose a new password</h1>
+            <div class="field">
+              <label for="rp-new-password">New password</label>
+              <input type="password" id="rp-new-password" autocomplete="new-password" minlength="10" required placeholder="At least 10 characters" />
+            </div>
+            <div class="field">
+              <label for="rp-confirm-password">Confirm password</label>
+              <input type="password" id="rp-confirm-password" autocomplete="new-password" minlength="10" required placeholder="Re-enter password" />
+            </div>
+            <p class="inline-form-error hidden" id="rp-error" role="alert"></p>
+            <p class="lead-success-msg hidden" id="rp-success" aria-live="polite"></p>
+            <button type="submit" class="btn-solid-lg full-width">Update password</button>
           </form>
         </div>
       </div>
@@ -352,6 +386,22 @@
 
       <!-- TAB 1: TODAY -->
       <div class="client-pane" id="client-pane-today">
+        <!-- Soft-gate Email Verification Banner -->
+        <div class="card-panel finish-hc-card hidden" id="cd-verify-email-banner" role="region" aria-label="Verify email">
+          <div style="flex:1 1 240px;">
+            <strong>Verify your email</strong>
+            <p class="muted-text" id="cd-verify-email-sub" style="margin:0.25rem 0 0;">Check your inbox to enable email reminders, leaderboard, and password reset.</p>
+            <form id="cd-fix-email-form" class="hidden" style="display:flex; gap:0.5rem; margin-top:0.6rem; flex-wrap:wrap;">
+              <input type="email" id="cd-fix-email-input" required placeholder="Correct email address" style="min-height:44px; border:1px solid #000; padding:0.4rem 0.65rem;" />
+              <button type="submit" class="btn-solid-sm">Update &amp; resend</button>
+            </form>
+          </div>
+          <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
+            <button type="button" class="btn-solid-sm" id="cd-resend-verify-btn">Resend email</button>
+            <button type="button" class="btn-outline-sm" id="cd-fix-email-toggle-btn">Fix email</button>
+          </div>
+        </div>
+
         <!-- Progressive Onboarding Resume Banner (hidden once complete) -->
         <div class="card-panel finish-hc-card hidden" id="cd-finish-healthcheck-card">
           <div>
@@ -880,6 +930,9 @@
           New leads are saved here but you won’t be alerted. Set up email or push.
         </div>
         <div id="ad-reminders-health-banner" class="ad-alert-banner hidden" role="status"></div>
+        <div id="ad-transactional-mail-banner" class="ad-alert-banner hidden" role="status">
+          Verification and password-reset emails are NOT being sent.
+        </div>
 
         <div class="card-panel" style="margin-bottom: 1.25rem;" id="ad-delivery-health-card">
           <div class="panel-head">
@@ -1122,7 +1175,7 @@
         </div>
         <p class="inline-form-error hidden" id="ob-err-2" role="alert"></p>
         <div class="ob-nav-row">
-          <button type="button" class="btn-outline-lg" id="ob-later-2">Finish later</button>
+          <button type="button" class="btn-outline-lg" id="ob-later-2">Save and finish later</button>
           <button type="button" class="btn-solid-lg" id="ob-next-2">Next: About you</button>
         </div>
       </div>

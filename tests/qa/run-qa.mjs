@@ -143,9 +143,13 @@ async function runDeviceFlow(browser, baseUrl, deviceName, email) {
   await page.fill('#su-password', 'StrongPass#2026!');
   await page.click('#signup-form button[type="submit"]');
 
-  // Lands on /app with Finish health check banner
-  await page.waitForSelector('#cd-finish-healthcheck-card:not(.hidden)');
+  // Auto-opens full-screen onboarding wizard right after sign-up, Save & finish later pins banner on /app
+  await page.waitForSelector('#onboarding-wizard-modal:not(.hidden)');
   assert.equal(new URL(page.url()).pathname, '/app');
+  await page.click('#ob-later-2');
+  await page.waitForSelector('#onboarding-wizard-modal.hidden', { state: 'hidden' });
+  await page.waitForSelector('#cd-finish-healthcheck-card:not(.hidden)');
+  await page.waitForSelector('#cd-verify-email-banner:not(.hidden)');
   // Verify Back from /app goes back to landing (/), NOT /join or /signup, then forward returns to /app
   await page.goBack();
   await page.waitForSelector('#view-portfolio:not(.hidden)');

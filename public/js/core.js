@@ -84,6 +84,8 @@ export function parseRouteLocation(loc = window.location) {
 
   if (path === '/login') return { view: 'auth', authTab: 'login', tab: 'today' };
   if (path === '/join' || path === '/signup') return { view: 'auth', authTab: 'signup', tab: 'today' };
+  if (path === '/verify-email') return { view: 'auth', authTab: 'verify', tab: 'today' };
+  if (path === '/reset-password') return { view: 'auth', authTab: 'reset', tab: 'today' };
   if (path === '/admin') return { view: 'admin', authTab: 'login', tab: 'today' };
   if (path === '/app' || path.startsWith('/app/')) {
     const mapped = PATH_TO_CLIENT_TAB[path] || 'today';
@@ -100,7 +102,12 @@ export function parseRouteLocation(loc = window.location) {
 }
 
 export function urlForRoute({ view, tab, authTab } = {}) {
-  if (view === 'auth') return authTab === 'signup' ? '/join' : '/login';
+  if (view === 'auth') {
+    if (authTab === 'signup') return '/join';
+    if (authTab === 'verify') return `/verify-email${window.location.search || ''}`;
+    if (authTab === 'reset') return `/reset-password${window.location.search || ''}`;
+    return '/login';
+  }
   if (view === 'client') return CLIENT_TAB_PATHS[tab] || '/app';
   if (view === 'admin') return '/admin';
   return '/';

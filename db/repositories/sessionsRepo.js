@@ -272,6 +272,13 @@ async function clientCompleteSession(db, clientId, sessionId, checkinCode = '') 
   }
   if (sess.status === 'completed') return { session: sess, awarded: 0, levelUp: null, newlyUnlocked: [] };
 
+  const prof = await db.get('SELECT consent_at, dob, emergency_contact FROM client_profiles WHERE user_id = ?', [clientId]);
+  if (!prof || !prof.consent_at || !prof.dob || !prof.emergency_contact) {
+    const err = new Error('Please finish your health check before confirming a session.');
+    err.status = 403;
+    throw err;
+  }
+
   const nowIso = new Date().toISOString();
   if (checkinCode) {
     const codeRow = await db.get(
@@ -343,6 +350,14 @@ async function adminPatchSession(db, sessionId, patch, adminId, ip) {
     const err = new Error('Session not found.');
     err.status = 404;
     throw err;
+  }
+  if (patch.status === 'completed') {
+    const prof = await db.get('SELECT consent_at, dob, emergency_contact FROM client_profiles WHERE user_id = ?', [sess.client_id]);
+    if (!prof || !prof.consent_at || !prof.dob || !prof.emergency_contact) {
+      const err = new Error('Cannot verify session: client has not completed their health check.');
+      err.status = 403;
+      throw err;
+    }
   }
 
   await db.transaction(async (tx) => {

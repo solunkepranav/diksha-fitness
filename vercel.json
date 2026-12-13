@@ -14,6 +14,8 @@
     { "source": "/login", "destination": "/server.js" },
     { "source": "/join", "destination": "/server.js" },
     { "source": "/signup", "destination": "/server.js" },
+    { "source": "/verify-email", "destination": "/server.js" },
+    { "source": "/reset-password", "destination": "/server.js" },
     { "source": "/app", "destination": "/server.js" },
     { "source": "/app/:path*", "destination": "/server.js" },
     { "source": "/admin", "destination": "/server.js" }

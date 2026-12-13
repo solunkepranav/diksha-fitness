@@ -186,7 +186,8 @@ async function handleAuthenticated(role, opts = {}) {
     const targetTab = redirect?.view === 'client' && redirect.tab ? redirect.tab : 'today';
     setView('client', { push: false, replace: true, tab: targetTab });
     if (opts.justSignedUp) {
-      showToast('Account created', 'Tap Continue on Today to finish your 2-minute health check.');
+      cl.openOnboardingWizard?.();
+      showToast('Account created', 'Complete steps 2–5 to personalize your plan.');
     }
   }
 }
@@ -391,6 +392,14 @@ window.addEventListener('DOMContentLoaded', async () => {
   if (wantsClient || wantsAdmin || hasSessionHint) {
     const preloadPromise = wantsAdmin ? ensureAdmin() : ensureClient();
     const [ , me ] = await Promise.all([preloadPromise, restoreSession()]);
+
+    const wantsVerifyOrReset = initialRoute.view === 'auth' && ['verify', 'reset'].includes(initialRoute.authTab);
+    if (wantsVerifyOrReset) {
+      const aMod = await ensureAuth();
+      aMod.setAuthTab(initialRoute.authTab, { push: false });
+      setView('auth', { push: false, replace: true, authTab: initialRoute.authTab });
+      return;
+    }
 
     if (me && me.role === 'admin' && (wantsAdmin || wantsAuth || (!wantsClient && hasSessionHint))) {
       const [adm, list] = await Promise.all([ensureAdmin(), api('/api/admin/clients')]);

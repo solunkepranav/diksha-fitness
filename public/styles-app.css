@@ -1078,6 +1078,11 @@
   .trophy-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  #onboarding-wizard-modal .modal-card {
+    min-height: 100dvh;
+    max-height: 100dvh;
+    border: 0;
+  }
 }
 
 .ad-top-tabs {
