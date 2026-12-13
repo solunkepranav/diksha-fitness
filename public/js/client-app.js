@@ -12,8 +12,8 @@ import {
   state,
   syncHistory,
   transitionUi,
-} from './core.js?v=8';
-import { renderWeightChart } from './weight-chart.js?v=8';
+} from './core.js?v=9';
+import { renderWeightChart } from './weight-chart.js?v=9';
 
 let clientWired = false;
 let obLauncher = null;

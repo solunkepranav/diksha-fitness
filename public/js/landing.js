@@ -7,7 +7,7 @@ import {
   openModalWithHistory,
   registerModalCloser,
   showToast,
-} from './core.js?v=8';
+} from './core.js?v=9';
 
 let landingWired = false;
 let trainerWaDigits = '';

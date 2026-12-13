@@ -16,7 +16,7 @@
     if (bootView === 'client' || bootView === 'admin') {
       const link = document.createElement('link');
       link.rel = 'stylesheet';
-      link.href = '/styles-app.css?v=8';
+      link.href = '/styles-app.css?v=9';
       link.dataset.appStyles = '1';
       document.head.appendChild(link);
     }
