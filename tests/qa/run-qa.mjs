@@ -363,7 +363,52 @@ async function run() {
     const inAppWaTarget = await waPage.locator('#cd-wa-link').getAttribute('target');
     assert.ok(inAppWaHref?.startsWith('https://wa.me/917715883990?text='), `Unexpected in-app WA href: ${inAppWaHref}`);
     assert.equal(inAppWaTarget, '_blank');
+
+    // Non-admin must get 403 on both single-client Excel routes and zip export
+    const nonAdminMe = await waPage.evaluate(async () => {
+      const me = await fetch('/api/me').then((r) => r.json());
+      const cid = me.user.id;
+      const [s1, s2, s3] = await Promise.all([
+        fetch(`/api/admin/clients/${encodeURIComponent(cid)}/excel`).then((r) => r.status),
+        fetch(`/api/admin/clients/${encodeURIComponent(cid)}/export-excel`).then((r) => r.status),
+        fetch('/api/admin/export/all').then((r) => r.status),
+      ]);
+      return { s1, s2, s3 };
+    });
+    assert.equal(nonAdminMe.s1, 403, 'Non-admin /excel must return 403');
+    assert.equal(nonAdminMe.s2, 403, 'Non-admin /export-excel must return 403');
+    assert.equal(nonAdminMe.s3, 403, 'Non-admin /export/all must return 403');
     await waCtx.close();
+
+    // Admin Pixel 5: login -> click "Export This Client's Excel" and "Export selected (.zip)" -> verify downloads
+    const { defaultBrowserType: _admDt, ...pixelAdmDesc } = devices['Pixel 5'];
+    const adminCtx = await browser.newContext({ ...pixelAdmDesc, acceptDownloads: true, ignoreHTTPSErrors: true });
+    const adminPage = await adminCtx.newPage();
+    await adminPage.goto(`${baseUrl}/login`, { waitUntil: 'networkidle' });
+    await adminPage.fill('#login-email', 'coach@example.com');
+    await adminPage.fill('#login-password', 'StrongAdminPassword!123');
+    await adminPage.click('#login-form button[type="submit"]');
+    await adminPage.waitForSelector('#view-admin:not(.hidden)');
+    await adminPage.waitForSelector('#ad-export-client-excel');
+
+    const [excelDl] = await Promise.all([
+      adminPage.waitForEvent('download'),
+      adminPage.click('#ad-export-client-excel'),
+    ]);
+    const excelName = excelDl.suggestedFilename();
+    const excelPath = await excelDl.path();
+    assert.match(excelName, /^Riya_Deshmukh_\d{4}-\d{2}-\d{2}\.xlsx$/, `Unexpected Excel filename: ${excelName}`);
+    assert.ok(excelPath && fs.statSync(excelPath).size > 0, 'Downloaded Excel file must be non-empty');
+
+    const [zipDl] = await Promise.all([
+      adminPage.waitForEvent('download'),
+      adminPage.click('#ad-export-selected-zip'),
+    ]);
+    const zipName = zipDl.suggestedFilename();
+    const zipPath = await zipDl.path();
+    assert.match(zipName, /\.zip$/i, `Unexpected ZIP filename: ${zipName}`);
+    assert.ok(zipPath && fs.statSync(zipPath).size > 0, 'Downloaded ZIP file must be non-empty');
+    await adminCtx.close();
 
     const files = fs.readdirSync(SCREENSHOT_DIR).filter((f) => f.endsWith('.png'));
     console.log(JSON.stringify({ ok: true, devices: ['Pixel 5', 'iPhone 12'], widths: [320, 360, 390, 412], screenshotsCount: files.length, screenshotDir: SCREENSHOT_DIR }, null, 2));

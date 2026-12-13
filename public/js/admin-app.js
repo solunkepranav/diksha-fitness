@@ -1,5 +1,5 @@
-import { $, $$, WEEKDAYS, api, escapeHtml, showToast, state } from './core.js?v=6';
-import { renderWeightChart } from './weight-chart.js?v=6';
+import { $, $$, WEEKDAYS, api, escapeHtml, showToast, state } from './core.js?v=7';
+import { renderWeightChart } from './weight-chart.js?v=7';
 
 let adminWired = false;
 
@@ -12,12 +12,27 @@ async function downloadBinaryEndpoint(url, fallbackFilename, triggerBtn) {
   try {
     const res = await fetch(url, { credentials: 'same-origin' });
     if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.error || `Export failed (${res.status})`);
+      const text = await res.text().catch(() => '');
+      let errMsg = '';
+      try {
+        const err = JSON.parse(text);
+        errMsg = err.error || err.message || '';
+      } catch {
+        errMsg = text;
+      }
+      throw new Error(errMsg || `Export failed (${res.status})`);
     }
     const disp = res.headers.get('content-disposition') || '';
-    const fnMatch = disp.match(/filename="([^"]+)"/);
-    const filename = fnMatch ? fnMatch[1] : fallbackFilename;
+    const utfMatch = disp.match(/filename\*=UTF-8''([^;\r\n]+)/i);
+    const quotedMatch = disp.match(/filename="([^"]+)"/i);
+    const plainMatch = disp.match(/filename=([^;\r\n]+)/i);
+    const filename = utfMatch
+      ? decodeURIComponent(utfMatch[1].trim())
+      : quotedMatch
+        ? quotedMatch[1].trim()
+        : plainMatch
+          ? plainMatch[1].trim()
+          : fallbackFilename;
     const blob = await res.blob();
     const objUrl = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -40,7 +55,7 @@ async function downloadBinaryEndpoint(url, fallbackFilename, triggerBtn) {
 
 function adminExportClientExcel(clientId, btn) {
   return downloadBinaryEndpoint(
-    `/api/admin/clients/${encodeURIComponent(clientId)}/export-excel`,
+    `/api/admin/clients/${encodeURIComponent(clientId)}/excel`,
     `Client_${clientId}.xlsx`,
     btn
   );

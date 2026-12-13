@@ -1,4 +1,4 @@
-import { escapeHtml } from './core.js?v=6';
+import { escapeHtml } from './core.js?v=7';
 
 export function renderWeightChart(hostId, client) {
   const host = document.getElementById(hostId);

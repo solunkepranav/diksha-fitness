@@ -7,7 +7,7 @@ import {
   openModalWithHistory,
   registerModalCloser,
   showToast,
-} from './core.js?v=6';
+} from './core.js?v=7';
 
 let landingWired = false;
 

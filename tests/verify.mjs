@@ -1677,6 +1677,26 @@ async function runTests() {
       assert.equal(pubWithWa.trainerWhatsapp, '+91 7715883990');
       const meWithWa = await (await fetch(`${base}/api/me`, { headers: { Cookie: cookieHeader(istCookies) } })).json();
       assert.ok(meWithWa.user.trainerWhatsAppLink.startsWith('https://wa.me/917715883990?text='));
+
+      // Non-admin 403 + admin 200 on both /excel and /export-excel alias
+      const nonAdm1 = await fetch(`${base}/api/admin/clients/${istCid}/excel`, { headers: { Cookie: cookieHeader(istCookies) } });
+      assert.equal(nonAdm1.status, 403);
+      const nonAdm2 = await fetch(`${base}/api/admin/clients/${istCid}/export-excel`, { headers: { Cookie: cookieHeader(istCookies) } });
+      assert.equal(nonAdm2.status, 403);
+
+      const admLogin = await fetch(`${base}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'coach@example.com', password: 'StrongAdminPassword!123' }),
+      });
+      assert.equal(admLogin.status, 200);
+      const admCookies = extractCookies(admLogin.headers.getSetCookie());
+      for (const suffix of ['excel', 'export-excel']) {
+        const expRes = await fetch(`${base}/api/admin/clients/${istCid}/${suffix}`, { headers: { Cookie: cookieHeader(admCookies) } });
+        assert.equal(expRes.status, 200, `Expected 200 on /${suffix}`);
+        const cd = expRes.headers.get('content-disposition') || '';
+        assert.match(cd, /^attachment; filename="[^"]+_\d{4}-\d{2}-\d{2}\.xlsx"$/);
+      }
     } finally {
       app.server.closeAllConnections?.();
       app.server.close();
@@ -1684,6 +1704,55 @@ async function runTests() {
       fs.rmSync(obDir, { recursive: true, force: true });
       process.env = prevEnv;
     }
+  }
+
+  // 13. Frontend API route audit against server.js route table
+  {
+    const serverSrc = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+    const exactPaths = new Set();
+    for (const m of serverSrc.matchAll(/pathname\s*===\s*'(\/api\/[^']+)'/g)) {
+      exactPaths.add(m[1]);
+    }
+    const regexRoutes = [];
+    for (const m of serverSrc.matchAll(/pathname\.match\(\/((?:\\.|\[(?:\\.|[^\]\n])*\]|[^/\[\n])+)\/\)/g)) {
+      regexRoutes.push(new RegExp(m[1]));
+    }
+    const clientSubExact = new Set();
+    for (const m of serverSrc.matchAll(/subRoute\s*===\s*'([^']*)'/g)) {
+      clientSubExact.add(m[1]);
+    }
+    const clientSubRegex = [];
+    for (const m of serverSrc.matchAll(/subRoute\.match\(\/((?:\\.|\[(?:\\.|[^\]\n])*\]|[^/\[\n])+)\/\)/g)) {
+      clientSubRegex.push(new RegExp(m[1]));
+    }
+
+    const publicDir = path.join(__dirname, '..', 'public');
+    const jsFiles = [
+      path.join(publicDir, 'app.js'),
+      path.join(publicDir, 'motion.js'),
+      ...fs.readdirSync(path.join(publicDir, 'js')).map((f) => path.join(publicDir, 'js', f)),
+    ];
+
+    const missing = [];
+    for (const file of jsFiles) {
+      const src = fs.readFileSync(file, 'utf8');
+      for (const m of src.matchAll(/(?:api|fetch|sendBeacon)\(\s*([`'"])(\/api\/[^`'"\n]+)\1|\.href\s*=\s*([`'"])(\/api\/[^`'"\n]+)\3/g)) {
+        const rawUrl = m[2] || m[4];
+        const normalized = rawUrl.replace(/\$\{[^}]+\}/g, 'sample-id').split('?')[0];
+        let matched = exactPaths.has(normalized) || regexRoutes.some((re) => re.test(normalized));
+        if (!matched) {
+          const cm = normalized.match(/^\/api\/clients\/([^/]+)(?:\/(.*))?$/);
+          if (cm) {
+            const sub = cm[2] || '';
+            matched = clientSubExact.has(sub) || clientSubRegex.some((re) => re.test(sub));
+          }
+        }
+        if (!matched) {
+          missing.push(`${path.relative(publicDir, file)} -> ${rawUrl}`);
+        }
+      }
+    }
+    assert.deepEqual(missing, [], `Frontend references unknown server API routes: ${missing.join(', ')}`);
   }
 
   console.log('ALL_PHASES_0_TO_7_TESTS_PASSED');

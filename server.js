@@ -562,7 +562,7 @@ async function createApp(dbOptions = {}) {
             return sendJson(res, 200, { session: updated });
           }
 
-          const adminExcelMatch = pathname.match(/^\/api\/admin\/(?:clients\/([^/]+)\/excel|export\/client\/([^/]+))$/);
+          const adminExcelMatch = pathname.match(/^\/api\/admin\/(?:clients\/([^/]+)\/(?:excel|export-excel)|export\/client\/([^/]+))$/);
           if (adminExcelMatch && req.method === 'GET') {
             const clientId = decodeURIComponent(adminExcelMatch[1] || adminExcelMatch[2]);
             const out = await buildClientWorkbookBuffer(db, clientId);
