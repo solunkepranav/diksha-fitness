@@ -99,7 +99,7 @@ async function auditPageVisualsAndA11y(page, label) {
   return report;
 }
 
-async function runDeviceFlow(browser, baseUrl, deviceName, email) {
+async function runDeviceFlow(browser, baseUrl, deviceName, email, otpMap) {
   const { defaultBrowserType, ...desc } = devices[deviceName];
   const context = await browser.newContext({ ...desc, ignoreHTTPSErrors: true });
   const page = await context.newPage();
@@ -143,13 +143,20 @@ async function runDeviceFlow(browser, baseUrl, deviceName, email) {
   await page.fill('#su-password', 'StrongPass#2026!');
   await page.click('#signup-form button[type="submit"]');
 
+  // Pre-signup OTP step: enter 6-digit code sent to email before account is created
+  await page.waitForSelector('#signup-otp-panel:not(.hidden)');
+  const otpCode = otpMap.get(email);
+  assert.match(String(otpCode || ''), /^\d{6}$/, `[${deviceName}] Expected 6-digit signup OTP`);
+  await page.fill('#signup-otp-code', otpCode);
+  await page.click('#signup-otp-verify-btn');
+
   // Auto-opens full-screen onboarding wizard right after sign-up, Save & finish later pins banner on /app
   await page.waitForSelector('#onboarding-wizard-modal:not(.hidden)');
   assert.equal(new URL(page.url()).pathname, '/app');
   await page.click('#ob-later-2');
   await page.waitForSelector('#onboarding-wizard-modal.hidden', { state: 'hidden' });
   await page.waitForSelector('#cd-finish-healthcheck-card:not(.hidden)');
-  await page.waitForSelector('#cd-verify-email-banner:not(.hidden)');
+  assert.equal(await page.locator('#cd-verify-email-banner').isVisible(), false, 'Email must already be verified');
   // Verify Back from /app goes back to landing (/), NOT /join or /signup, then forward returns to /app
   await page.goBack();
   await page.waitForSelector('#view-portfolio:not(.hidden)');
@@ -302,7 +309,18 @@ async function run() {
   process.env.ADMIN_PASSWORD = 'StrongAdminPassword!123';
   process.env.DATA_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
-  const app = await createApp({ dataDir: qaDir, disableScheduler: true });
+  const otpMap = new Map();
+  const app = await createApp({
+    dataDir: qaDir,
+    disableScheduler: true,
+    mailAdapters: {
+      sendEmail: async (m) => {
+        const match = String(m.devUrl || '').match(/code:(\d{6})/);
+        if (match) otpMap.set(String(m.to).toLowerCase(), match[1]);
+        return { ok: true };
+      },
+    },
+  });
   await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
   const baseUrl = `http://127.0.0.1:${app.server.address().port}`;
 
@@ -313,8 +331,8 @@ async function run() {
   });
 
   try {
-    await runDeviceFlow(browser, baseUrl, 'Pixel 5', 'riya.pixel@example.com');
-    await runDeviceFlow(browser, baseUrl, 'iPhone 12', 'riya.iphone@example.com');
+    await runDeviceFlow(browser, baseUrl, 'Pixel 5', 'riya.pixel@example.com', otpMap);
+    await runDeviceFlow(browser, baseUrl, 'iPhone 12', 'riya.iphone@example.com', otpMap);
 
     // Zero horizontal overflow across 320, 360, 390, 412 px + prefers-reduced-motion check
     const ctx = await browser.newContext({ viewport: { width: 320, height: 640 } });

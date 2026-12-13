@@ -96,7 +96,7 @@ async function createClient(db, payload, options = {}) {
   const recurringPlan = options.recurringPlan || buildDefaultRecurringPlan(preferredTime, tz);
   const passwordHash = options.unusablePassword
     ? hashPassword(randomToken(32))
-    : hashPassword(payload.password);
+    : options.preHashedPassword || hashPassword(payload.password);
 
   const medicalObj = isQuick
     ? {

@@ -2589,6 +2589,39 @@ async function runTests() {
         body: JSON.stringify({ email: 'neha.real@example.com' }),
       });
       assert.equal(resetRl.status, 429);
+
+      // Pre-signup OTP flow: signup-start creates NO user yet; wrong code fails 400; valid code creates verified user (201)
+      const otpStart = await fetch(`${base}/api/auth/signup-start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          quickSignup: true,
+          name: 'Priya OTP',
+          email: 'priya.otp@example.com',
+          password: 'PriyaPassword#2026',
+        }),
+      });
+      assert.equal(otpStart.status, 200);
+      const { pendingId } = await otpStart.json();
+      assert.equal(await app.db.get("SELECT id FROM users WHERE email = 'priya.otp@example.com'"), undefined, 'No user must exist before OTP verify');
+      const otpCode = String(sentMails[sentMails.length - 1].devUrl).replace('code:', '');
+      assert.match(otpCode, /^\d{6}$/);
+
+      const wrongOtp = await fetch(`${base}/api/auth/signup-verify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pendingId, email: 'priya.otp@example.com', code: '000000' }),
+      });
+      assert.equal(wrongOtp.status, 400);
+
+      const goodOtp = await fetch(`${base}/api/auth/signup-verify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pendingId, email: 'priya.otp@example.com', code: otpCode }),
+      });
+      assert.equal(goodOtp.status, 201);
+      const otpUserJson = await goodOtp.json();
+      assert.equal(otpUserJson.user.emailVerified, true);
     } finally {
       app.server.closeAllConnections?.();
       app.server.close();

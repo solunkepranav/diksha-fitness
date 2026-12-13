@@ -198,6 +198,8 @@ export function initAuth({ onAuthenticated, onBackHome }) {
     }
   });
 
+  let pendingSignup = null;
+
   $('#signup-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const errEl = $('#su-inline-error');
@@ -211,28 +213,99 @@ export function initAuth({ onAuthenticated, onBackHome }) {
     const name = String($('#su-name')?.value || '').trim();
     const email = String($('#su-email')?.value || '').trim();
     const password = String($('#su-password')?.value || '');
+    const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata';
     if (name.length < 2) return showErr('Please enter your full name.');
     if (!email.includes('@')) return showErr('Please enter a valid email address.');
     if (password.length < 10) return showErr('Password must be at least 10 characters.');
 
+    const subBtn = $('#su-submit-btn');
+    const prevTxt = subBtn ? subBtn.textContent : '';
+    if (subBtn) { subBtn.disabled = true; subBtn.textContent = 'Sending code...'; }
     try {
-      const res = await api('/api/auth/signup', {
+      const res = await api('/api/auth/signup-start', {
+        method: 'POST',
+        body: JSON.stringify({ quickSignup: true, name, email, password, timezone }),
+      });
+      pendingSignup = { pendingId: res.pendingId, email: res.email || email, name, password, timezone };
+      $('#signup-form')?.classList.add('hidden');
+      $('#signup-otp-panel')?.classList.remove('hidden');
+      if ($('#signup-otp-desc')) {
+        $('#signup-otp-desc').textContent = `We sent a 6-digit verification code to ${pendingSignup.email}. Check Spam if you don’t see it.`;
+      }
+      $('#signup-otp-error')?.classList.add('hidden');
+      if ($('#signup-otp-code')) $('#signup-otp-code').value = '';
+      $('#signup-otp-code')?.focus();
+    } catch (err) {
+      showErr(err.message);
+    } finally {
+      if (subBtn) { subBtn.disabled = false; subBtn.textContent = prevTxt; }
+    }
+  });
+
+  $('#signup-otp-back-btn')?.addEventListener('click', () => {
+    $('#signup-otp-panel')?.classList.add('hidden');
+    $('#signup-form')?.classList.remove('hidden');
+    $('#su-email')?.focus();
+  });
+
+  $('#signup-otp-resend-btn')?.addEventListener('click', async () => {
+    if (!pendingSignup) return;
+    try {
+      const res = await api('/api/auth/signup-start', {
         method: 'POST',
         body: JSON.stringify({
           quickSignup: true,
-          name,
-          email,
-          password,
-          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata',
+          name: pendingSignup.name,
+          email: pendingSignup.email,
+          password: pendingSignup.password,
+          timezone: pendingSignup.timezone,
         }),
       });
+      pendingSignup.pendingId = res.pendingId;
+      showToast('CODE SENT', `Sent a new 6-digit code to ${pendingSignup.email}.`);
+    } catch (err) {
+      showToast('ERROR', err.message);
+    }
+  });
+
+  $('#signup-otp-panel')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!pendingSignup) return;
+    const errEl = $('#signup-otp-error');
+    const showOtpErr = (msg) => {
+      if (!errEl) return showToast('Verification error', msg);
+      errEl.textContent = msg;
+      errEl.classList.remove('hidden');
+    };
+    errEl?.classList.add('hidden');
+
+    const code = String($('#signup-otp-code')?.value || '').replace(/\s+/g, '');
+    if (!/^\d{6}$/.test(code)) return showOtpErr('Enter the 6-digit code sent to your email.');
+
+    const vBtn = $('#signup-otp-verify-btn');
+    const prevTxt = vBtn ? vBtn.textContent : '';
+    if (vBtn) { vBtn.disabled = true; vBtn.textContent = 'Verifying...'; }
+    try {
+      const res = await api('/api/auth/signup-verify', {
+        method: 'POST',
+        body: JSON.stringify({
+          pendingId: pendingSignup.pendingId,
+          email: pendingSignup.email,
+          code,
+        }),
+      });
+      pendingSignup = null;
       try { localStorage.removeItem(DRAFT_PRE_KEY); } catch {}
+      $('#signup-otp-panel')?.classList.add('hidden');
+      $('#signup-form')?.classList.remove('hidden');
       state.csrfToken = res.csrfToken || getCookie('diksha_csrf');
       state.role = 'client';
       state.user = res.user;
       await onAuthenticated('client', { justSignedUp: true });
     } catch (err) {
-      showErr(err.message);
+      showOtpErr(err.message);
+    } finally {
+      if (vBtn) { vBtn.disabled = false; vBtn.textContent = prevTxt; }
     }
   });
 }

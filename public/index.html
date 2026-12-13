@@ -311,9 +311,30 @@
             </div>
 
             <p class="inline-form-error hidden" id="su-inline-error" role="alert"></p>
-            <button type="submit" class="btn-solid-lg full-width">Create account</button>
+            <button type="submit" id="su-submit-btn" class="btn-solid-lg full-width">Continue &amp; verify email</button>
             <div class="login-links-row" style="justify-content:center;">
               <button type="button" class="text-link-dark" data-auth-tab="login">Already have an account? Sign in</button>
+            </div>
+          </form>
+
+          <form id="signup-otp-panel" class="card-panel hidden" novalidate>
+            <div class="onboard-step-head">
+              <span class="section-kicker dark">Verify your email</span>
+              <span class="mono-label dark">Step 1 of 5</span>
+            </div>
+            <h1 class="auth-form-title">Enter 6-digit code</h1>
+            <p class="muted-text" id="signup-otp-desc" style="margin-top:-0.5rem; margin-bottom:1.25rem;">
+              We sent a verification code to your email.
+            </p>
+            <div class="field">
+              <label for="signup-otp-code">Verification code</label>
+              <input type="text" id="signup-otp-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required placeholder="6-digit code" />
+            </div>
+            <p class="inline-form-error hidden" id="signup-otp-error" role="alert"></p>
+            <button type="submit" id="signup-otp-verify-btn" class="btn-solid-lg full-width">Verify &amp; create account</button>
+            <div class="login-links-row">
+              <button type="button" class="text-link-dark" id="signup-otp-resend-btn">Resend code</button>
+              <button type="button" class="text-link-dark" id="signup-otp-back-btn">Change email</button>
             </div>
           </form>
         </div>

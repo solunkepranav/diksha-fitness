@@ -4,7 +4,7 @@ const path = require('node:path');
 const zlib = require('node:zlib');
 
 const { initDb } = require('./db');
-const { verifyPassword, randomToken } = require('./lib/crypto');
+const { verifyPassword, hashPassword, sha256, randomToken } = require('./lib/crypto');
 const {
   signupSchema,
   quickSignupSchema,
@@ -67,6 +67,7 @@ const {
   isMailConfigured,
   sendVerificationEmail,
   sendPasswordResetEmail,
+  sendSignupCodeEmail,
 } = require('./lib/mail');
 const {
   writeAuditLog,
@@ -354,6 +355,8 @@ async function createApp(dbOptions = {}) {
         const csrfExempt = [
           '/api/auth/login',
           '/api/auth/signup',
+          '/api/auth/signup-start',
+          '/api/auth/signup-verify',
           '/api/auth/request-password-reset',
           '/api/auth/reset-password',
           '/api/auth/verify-email',
@@ -613,6 +616,120 @@ async function createApp(dbOptions = {}) {
             res,
             200,
             { role: authRes.user.role, user: userPayload, csrfToken },
+            { 'Set-Cookie': buildAuthCookies(req, rawToken, csrfToken) }
+          );
+        }
+
+        if (req.method === 'POST' && pathname === '/api/auth/signup-start') {
+          const rawBody = await readBody(req);
+          const body = parseWithSchema(quickSignupSchema, { ...rawBody, quickSignup: true });
+          const normEmail = String(body.email || '').trim().toLowerCase();
+
+          const existingUser = await db.get('SELECT id FROM users WHERE LOWER(email) = LOWER(?)', [normEmail]);
+          if (existingUser) {
+            return sendJson(res, 409, { error: 'An account with this email already exists. Please sign in.' });
+          }
+
+          const ipAllowed = await checkScopedRateLimit('signup_otp_ip', hashIp(ip), 5);
+          const emailAllowed = await checkScopedRateLimit('signup_otp_email', normEmail, 5);
+          if (!ipAllowed || !emailAllowed) {
+            return sendJson(res, 429, { error: 'Too many verification code requests. Please try again in an hour.' });
+          }
+
+          const code = String(Math.floor(100000 + Math.random() * 900000));
+          const pendingId = `pend-${randomToken(8)}`;
+          const now = new Date();
+          const expiresAt = new Date(now.getTime() + 15 * 60 * 1000).toISOString();
+
+          await db.run('DELETE FROM pending_signups WHERE LOWER(email) = LOWER(?)', [normEmail]);
+          await db.run(
+            `INSERT INTO pending_signups (id, email, name, password_hash, timezone, code_hash, attempts, expires_at, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+            [
+              pendingId,
+              normEmail,
+              String(body.name || '').trim(),
+              hashPassword(body.password),
+              body.timezone || 'Asia/Kolkata',
+              sha256(code),
+              expiresAt,
+              now.toISOString(),
+            ]
+          );
+
+          const mailRes = await sendSignupCodeEmail(
+            { to: normEmail, name: body.name, code },
+            dbOptions.mailAdapters || {}
+          );
+          if (isMailConfigured() && !mailRes?.ok && !dbOptions.mailAdapters?.sendEmail) {
+            console.error('[Signup OTP Mail Error]', mailRes?.error);
+            return sendJson(res, 502, { error: 'Could not send verification email. Please check your email address and try again.' });
+          }
+
+          return sendJson(res, 200, {
+            ok: true,
+            pendingId,
+            email: normEmail,
+            expiresInMin: 15,
+            message: `We sent a 6-digit verification code to ${normEmail}.`,
+          });
+        }
+
+        if (req.method === 'POST' && pathname === '/api/auth/signup-verify') {
+          const { pendingId, email, code } = await readBody(req);
+          const normEmail = String(email || '').trim().toLowerCase();
+          const cleanCode = String(code || '').replace(/\s+/g, '');
+          if (!pendingId || !normEmail || !/^\d{6}$/.test(cleanCode)) {
+            return sendJson(res, 400, { error: 'Please enter the 6-digit verification code.' });
+          }
+
+          const pending = await db.get(
+            'SELECT * FROM pending_signups WHERE id = ? AND LOWER(email) = LOWER(?)',
+            [String(pendingId), normEmail]
+          );
+          if (!pending) {
+            return sendJson(res, 400, { error: 'Verification session not found. Please start sign-up again.' });
+          }
+          if (new Date(pending.expires_at).getTime() <= Date.now()) {
+            await db.run('DELETE FROM pending_signups WHERE id = ?', [pending.id]);
+            return sendJson(res, 400, { error: 'Verification code expired. Please request a new code.' });
+          }
+          if (Number(pending.attempts || 0) >= 5) {
+            return sendJson(res, 429, { error: 'Too many incorrect attempts. Please request a new verification code.' });
+          }
+          if (sha256(cleanCode) !== pending.code_hash) {
+            await db.run('UPDATE pending_signups SET attempts = attempts + 1 WHERE id = ?', [pending.id]);
+            return sendJson(res, 400, { error: 'Incorrect verification code.' });
+          }
+
+          const conflict = await db.get('SELECT id FROM users WHERE LOWER(email) = LOWER(?)', [normEmail]);
+          if (conflict) {
+            await db.run('DELETE FROM pending_signups WHERE id = ?', [pending.id]);
+            return sendJson(res, 409, { error: 'An account with this email already exists. Please sign in.' });
+          }
+
+          const client = stripAdminOnlyFields(
+            await createClient(
+              db,
+              {
+                quickSignup: true,
+                name: pending.name,
+                email: pending.email,
+                password: 'placeholder-ignored',
+                timezone: pending.timezone,
+              },
+              {
+                preHashedPassword: pending.password_hash,
+                emailVerified: true,
+              }
+            )
+          );
+          await db.run('DELETE FROM pending_signups WHERE id = ?', [pending.id]);
+          const { rawToken, csrfToken } = await createAuthSession(db, client.id);
+          return sendJson(
+            res,
+            201,
+            { role: 'client', user: client, csrfToken },
             { 'Set-Cookie': buildAuthCookies(req, rawToken, csrfToken) }
           );
         }
