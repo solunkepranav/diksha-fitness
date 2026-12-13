@@ -453,18 +453,57 @@ async function main() {
     args: ['--no-sandbox'],
   });
 
+  let createdTempUser = null;
   try {
-    // Log in seeded client to obtain session cookie for dashboard benchmarks
-    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: 'ananya@dikshafit.com', password: 'clientDemo#2026!' }),
-    });
-    if (!loginRes.ok) {
-      throw new Error(`Demo client login failed for perf suite (${loginRes.status})`);
+    let rawCookies = [];
+    if (process.env.PERF_BASE_URL) {
+      const tempEmail = `perf.probe.${Date.now()}@example.com`;
+      const tempPw = 'PerfProbePass#2026!';
+      const suRes = await fetch(`${baseUrl}/api/auth/signup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          quickSignup: true,
+          name: 'Perf Probe',
+          email: tempEmail,
+          password: tempPw,
+          timezone: 'Asia/Kolkata',
+        }),
+      });
+      if (!suRes.ok) {
+        throw new Error(`Perf probe signup failed on ${baseUrl} (${suRes.status})`);
+      }
+      rawCookies = suRes.headers.getSetCookie();
+      const suJson = await suRes.json();
+      createdTempUser = { id: suJson.user.id, password: tempPw };
+    } else {
+      const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'ananya@dikshafit.com', password: 'clientDemo#2026!' }),
+      });
+      if (!loginRes.ok) {
+        throw new Error(`Demo client login failed for perf suite (${loginRes.status})`);
+      }
+      rawCookies = loginRes.headers.getSetCookie();
     }
-    const rawCookies = loginRes.headers.getSetCookie();
+
     const cookieHeaderValue = rawCookies.map((c) => c.split(';')[0]).join('; ');
+    const csrfToken = decodeURIComponent((cookieHeaderValue.match(/diksha_csrf=([^;]+)/) || [])[1] || '');
+    if (createdTempUser) createdTempUser.cookieHeader = cookieHeaderValue;
+    if (createdTempUser) createdTempUser.csrfToken = csrfToken;
+
+    // Measure first (cold/initial) and second (warm) /api/me TTFB
+    const measureApiMe = async () => {
+      const t0 = performance.now();
+      const res = await fetch(`${baseUrl}/api/me`, { headers: { Cookie: cookieHeaderValue } });
+      const ttfbMs = Math.round(performance.now() - t0);
+      await res.arrayBuffer();
+      return { status: res.status, ttfbMs, serverTiming: res.headers.get('server-timing') || null };
+    };
+    const apiMeFirst = await measureApiMe();
+    const apiMeWarm = await measureApiMe();
+
     const urlObj = new URL(baseUrl);
     const pwCookies = rawCookies.map((raw) => {
       const [pair] = raw.split(';');
@@ -512,6 +551,10 @@ async function main() {
     const report = {
       measuredAt: new Date().toISOString(),
       targetUrl: process.env.PERF_BASE_URL || 'local-isolated-server',
+      apiMeTiming: {
+        first: apiMeFirst,
+        warm: apiMeWarm,
+      },
       profile: {
         devices: ['Pixel 5', 'iPhone 12'],
         network: 'Slow 4G (1.6 Mbps down, 750 Kbps up, 150ms RTT)',
@@ -545,6 +588,17 @@ async function main() {
     console.log('\nALL_MOBILE_BUDGETS_PASSED');
     return 0;
   } finally {
+    if (createdTempUser?.cookieHeader) {
+      await fetch(`${baseUrl}/api/clients/${createdTempUser.id}`, {
+        method: 'DELETE',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: createdTempUser.cookieHeader,
+          'X-CSRF-Token': createdTempUser.csrfToken,
+        },
+        body: JSON.stringify({ currentPassword: createdTempUser.password }),
+      }).catch(() => {});
+    }
     await browser.close();
     if (app) {
       app.server.closeAllConnections?.();

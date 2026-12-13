@@ -95,26 +95,27 @@
     <!-- Section 2: Meet Diksha -->
     <section class="section-band light-band bm-reveal" id="meet-diksha">
       <div class="container meet-grid">
-        <div class="meet-portrait" aria-label="Coach Diksha Verma portrait placeholder">
-          <!-- TODO: Replace with high-contrast monochrome portrait of Diksha Verma -->
-          <svg viewBox="0 0 280 320" width="280" height="320" class="portrait-svg" role="img" aria-label="Monochrome portrait placeholder for Diksha Verma">
+        <div class="meet-portrait" aria-label="Coach Diksha portrait placeholder">
+          <!-- TODO: Replace with high-contrast monochrome portrait of Diksha -->
+          <svg viewBox="0 0 280 320" width="280" height="320" class="portrait-svg" role="img" aria-label="Monochrome portrait placeholder for Diksha">
             <rect x="0" y="0" width="280" height="320" fill="#171717" />
             <circle cx="140" cy="112" r="46" fill="none" stroke="#ffffff" stroke-width="2" />
             <path d="M58 296 C58 228 95 192 140 192 C185 192 222 228 222 296" fill="none" stroke="#ffffff" stroke-width="2" />
             <line x1="24" y1="24" x2="256" y2="24" stroke="#525252" stroke-width="1" />
-            <text x="140" y="302" text-anchor="middle" fill="#a3a3a3" font-size="12" font-family="Plus Jakarta Sans, sans-serif">Diksha Verma · Physical Trainer</text>
+            <text x="140" y="302" text-anchor="middle" fill="#a3a3a3" font-size="12" font-family="Plus Jakarta Sans, sans-serif">Diksha · Physical Trainer</text>
           </svg>
         </div>
         <div class="meet-copy">
+          <!-- TODO: Replace placeholder bio, city, and credentials with verified details from Diksha -->
           <span class="section-kicker dark">Meet Diksha</span>
           <h2 class="editorial-h2">Personal training that meets you where you start.</h2>
           <p class="editorial-lead">
-            Certified strength &amp; body-recomposition coach based in Pune, working 1-on-1 with busy adults who want sustainable fat loss and real strength.
+            Physical trainer working 1-on-1 with clients on sustainable weight goals, clean movement, and steady weekly consistency.
           </p>
           <p class="editorial-lead">
             Every plan begins with a thoughtful health check so workouts respect your joints, blood pressure, and schedule from week one.
           </p>
-          <p class="credentials-line">ACE Certified Personal Trainer &middot; Corrective Exercise Specialist &middot; 6+ Years In-Gym Coaching</p>
+          <p class="credentials-line">Personal Physical Training &middot; Form-Guided Sessions &middot; Structured Weekly Check-Ins</p>
         </div>
       </div>
     </section>
@@ -163,7 +164,7 @@
       </div>
     </section>
 
-    <!-- Section 4: Results (hidden when no consented or sample stories exist) -->
+    <!-- Section 4: Results (hidden unless published, consented stories exist) -->
     <section class="section-band light-band bm-reveal hidden" id="public-results-section">
       <div class="container">
         <span class="section-kicker dark">Client results</span>
@@ -187,7 +188,7 @@
               “Discipline is choosing between what you want now and what you want most.”
             </blockquote>
             <div class="quote-footer-inline">
-              <span class="quote-author" id="daily-quote-author">— Diksha Verma</span>
+              <span class="quote-author" id="daily-quote-author">— Daily Training Note</span>
               <span class="hidden" id="daily-quote-date"></span>
               <button type="button" class="text-link-light" id="copy-quote-btn">Copy quote</button>
             </div>
@@ -625,15 +626,15 @@
     <section class="dashboard-shell container">
       <div class="dash-hero">
         <div class="dash-hero-left">
-          <span class="mono-kicker">TRAINER COMMAND CENTER</span>
-          <h1 class="dash-title">Diksha Verma — Client Roster</h1>
-          <p class="dash-sub">Inspect every client’s medical form, goals, session adherence, workout clips, and export individual Excel dossiers.</p>
+          <span class="mono-kicker">COACH WORKSPACE</span>
+          <h1 class="dash-title">Diksha — Client Roster</h1>
+          <p class="dash-sub">Review each client’s medical form, goals, sessions, workout clips, and export individual Excel files.</p>
         </div>
         <div class="dash-hero-stats">
           <div class="kpi-tile">
             <span class="mono-label">ACTIVE CLIENTS</span>
             <strong id="ad-total-clients">0</strong>
-            <small>Individual .xlsx Ready</small>
+            <small>Per-Client Export</small>
           </div>
           <div class="kpi-tile">
             <span class="mono-label">TOTAL WEIGHT LOST</span>
@@ -652,7 +653,7 @@
       <div class="card-panel" style="margin-bottom: 1.25rem;">
         <div class="panel-head">
           <div>
-            <span class="mono-kicker dark">ANTI-CHEAT VERIFICATION</span>
+            <span class="mono-kicker dark">VERIFICATION</span>
             <h3>Today’s &amp; Pending Sessions</h3>
           </div>
           <div style="display:flex; gap:0.6rem; align-items:center; flex-wrap:wrap;">
@@ -716,7 +717,7 @@
       <div class="card-panel" id="ad-inspector">
         <div class="inspector-head">
           <div>
-            <span class="mono-kicker dark">SELECTED CLIENT DOSSIER</span>
+            <span class="mono-kicker dark">CLIENT DETAILS</span>
             <h2 id="ad-sel-name">Select a client above</h2>
             <p class="muted-text" id="ad-sel-meta">--</p>
           </div>
@@ -960,7 +961,7 @@
           </div>
           <div class="field span-2">
             <label for="ob-address">Home / neighborhood address</label>
-            <input type="text" autocomplete="street-address" id="ob-address" placeholder="e.g. Kothrud, Pune" />
+            <input type="text" autocomplete="street-address" id="ob-address" placeholder="e.g. City or neighborhood" />
           </div>
           <div class="field">
             <label for="ob-ec-name">Emergency contact name</label>

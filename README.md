@@ -44,5 +44,5 @@ npm test
 6. **Verify Sessions in One Tap**: Confirm online or pending-verification client sessions under **Today’s & Pending Sessions** to award +100 XP.
 7. **Check Reminder Logs & Nudge**: Open a client's **Reminders & Nudge** tab to see delivered push/email reminders or send an ad-hoc nudge.
 8. **Feature Client of the Week**: In **Consistency Board & Client of the Week**, feature any publicly consented client (`consent_public = true`).
-9. **Export One Excel File Per Client**: Click **Export .xlsx** on any client row (or inside their dossier) for an 8-sheet styled workbook (`FirstName_LastName_YYYY-MM-DD.xlsx`).
+9. **Export One Excel File Per Client**: Click **Export .xlsx** on any client row (or inside client details) for an 8-sheet styled workbook (`FirstName_LastName_YYYY-MM-DD.xlsx`).
 10. **Batch Export Selected Clients**: Tick checkboxes in the roster and click **Export selected (.zip)** to download individual `.xlsx` files bundled in one archive.

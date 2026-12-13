@@ -37,7 +37,7 @@ export async function loadPublicShowcase() {
       }
     });
 
-    const stories = data.transformations || [];
+    const stories = (data.transformations || []).filter((s) => !s.sample);
     const section = $('#public-results-section');
     const grid = $('#public-showcase-grid');
     if (!section || !grid) return;

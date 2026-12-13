@@ -118,7 +118,7 @@ async function runTests() {
             height: '165 cm',
             emergencyContact: 'Relative',
             relationship: 'Sibling',
-            address: 'Pune',
+            address: 'Test City',
             phone: '8888888888',
           },
         }),
@@ -143,7 +143,7 @@ async function runTests() {
             height: '165 cm',
             emergencyContact: 'Secret Contact Person',
             relationship: 'Mother',
-            address: 'Pune',
+            address: 'Test City',
             phone: '8888888881',
             highBloodPressure: 'Yes',
           },
@@ -483,7 +483,7 @@ async function runTests() {
             id: 'client-real-1',
             email: 'realuser@example.com',
             passwordHash: 'legacy-salt:legacy-hash',
-            medical: { name: 'Real User', dob: '1992-01-01', telephone: '9876543210', height: '170 cm', emergencyContact: 'EC', relationship: 'Spouse', address: 'Pune', phone: '9876543211' },
+            medical: { name: 'Real User', dob: '1992-01-01', telephone: '9876543210', height: '170 cm', emergencyContact: 'EC', relationship: 'Spouse', address: 'Test City', phone: '9876543211' },
             goals: { startingWeight: 75, currentWeight: 72, targetWeight: 68, weeklySessionsTarget: 4 },
             weightLog: [{ date: '2026-10-01', weight: 75 }, { date: '2026-11-01', weight: 72 }],
           },
@@ -587,7 +587,7 @@ async function runTests() {
             height: '162 cm',
             emergencyContact: 'Dev Patel',
             relationship: 'Brother',
-            address: 'Pune',
+            address: 'Test City',
             phone: '8888888800',
           },
         }),
@@ -831,7 +831,7 @@ async function runTests() {
             height: '168 cm',
             emergencyContact: 'EC',
             relationship: 'Friend',
-            address: 'Pune',
+            address: 'Test City',
             phone: '8888888811',
           },
         }),
@@ -993,7 +993,7 @@ async function runTests() {
             height: '165 cm',
             emergencyContact: 'EC',
             relationship: 'Spouse',
-            address: 'Pune',
+            address: 'Test City',
             phone: '8888888822',
           },
         }),
@@ -1075,7 +1075,7 @@ async function runTests() {
               height: '166 cm',
               emergencyContact: 'EC',
               relationship: 'Sibling',
-              address: 'Pune',
+              address: 'Test City',
               phone: '8888888833',
             },
           }),
@@ -1243,7 +1243,7 @@ async function runTests() {
               height: '165 cm',
               emergencyContact: 'EC',
               relationship: 'Sibling',
-              address: 'Pune',
+              address: 'Test City',
               phone: '8888888844',
             },
           }),
@@ -1463,6 +1463,18 @@ async function runTests() {
     assert.ok(adminJs.includes('ad-mobile-cards'), 'Expected mobile admin card renderer in admin-app.js');
     assert.equal(clientJs.includes('JetBrains Mono'), false, 'JetBrains Mono should be removed');
 
+    // Zero invented facts, admin wording cleanup, and quotes attribution check
+    for (const forbidden of ['Verma', 'ACE Certified', 'Corrective Exercise Specialist', '6+ Years', 'Pune', 'ANTI-CHEAT', 'Individual .xlsx Ready', 'DOSSIER', 'dossiers']) {
+      assert.equal(html.includes(forbidden), false, `Forbidden copy "${forbidden}" must not appear in index.html`);
+    }
+    assert.ok(html.includes('<!-- TODO:'), 'Expected visible TODO placeholder comment for coach details');
+    const quotesArr = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'data', 'quotes.json'), 'utf8'));
+    for (const q of quotesArr) {
+      assert.equal(q.author.includes('Verma'), false);
+      assert.equal(q.author.includes('Diksha'), false);
+      assert.equal(q.text.includes('Diksha'), false);
+    }
+
     // v3 Phase 5: Split bundles, self-hosted fonts, no CDN Chart.js, offline & SW checks
     assert.equal(html.includes('fonts.googleapis.com'), false, 'External Google Fonts link must be removed');
     assert.equal(html.includes('chart.umd.min.js'), false, 'CDN Chart.js must be removed');
@@ -1520,7 +1532,7 @@ async function runTests() {
             telephone: '9820011223',
             dob: '1994-03-15',
             height: '162 cm',
-            address: 'Kothrud, Pune',
+            address: 'Neighborhood A',
             emergencyContact: 'Rohan Nair',
             relationship: 'Spouse',
             phone: '9820011224',
@@ -1574,6 +1586,68 @@ async function runTests() {
         body: JSON.stringify({ route: '/', lcp: 1120, inp: 35, cls: 0 }),
       });
       assert.equal(rumRes.status, 204);
+
+      // 5-minute reminder cadence idempotency in Asia/Kolkata (morning, pre-session, missed-session)
+      const istSid = `sess-ist-${Date.now()}`;
+      const istEmail = `ist5m.${Date.now()}@example.com`;
+      const istSu = await fetch(`${base}/api/auth/signup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          quickSignup: true,
+          name: 'IST FiveMin',
+          email: istEmail,
+          password: 'IstPassword#2026!',
+          timezone: 'Asia/Kolkata',
+        }),
+      });
+      assert.equal(istSu.status, 201);
+      const istCid = (await istSu.json()).user.id;
+      const istCookies = extractCookies(istSu.headers.getSetCookie());
+      await fetch(`${base}/api/clients/${istCid}/reminder-preferences`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(istCookies), 'X-CSRF-Token': istCookies.diksha_csrf },
+        body: JSON.stringify({
+          pushEnabled: false,
+          emailEnabled: true,
+          morningTime: '07:00',
+          preSessionMin: 60,
+          restDayNudge: false,
+          streakNudge: false,
+          quietStart: '22:00',
+          quietEnd: '06:00',
+        }),
+      });
+
+      // Replace sessions with one known IST session at 2026-12-14 18:30 IST (13:00Z)
+      app.db.prepare('DELETE FROM sessions WHERE client_id = ?').run(istCid);
+      app.db.prepare(
+        `INSERT INTO sessions (id, client_id, title, starts_at, duration_min, status, plan_json, location, created_at)
+         VALUES (?, ?, 'Upper Strength', '2026-12-14T13:00:00.000Z', 45, 'scheduled', '{}', 'Studio', ?)`
+      ).run(istSid, istCid, new Date().toISOString());
+
+      const sentEvents = [];
+      const mockEmail = async (p) => { if (p.to === istEmail) sentEvents.push(p.title); return { ok: true }; };
+
+      // 07:00 IST (01:30Z) sends morning once; 07:05 IST (01:35Z) dedupes under production cadence
+      const r0700 = await evaluateDueReminders(app.db, new Date('2026-12-14T01:30:00.000Z'), { sendEmail: mockEmail });
+      assert.ok(r0700.some((x) => x.clientId === istCid && x.kind === 'session_morning' && x.sent === true));
+      const r0705 = await evaluateDueReminders(app.db, new Date('2026-12-14T01:35:00.000Z'), { sendEmail: mockEmail });
+      assert.ok(r0705.some((x) => x.clientId === istCid && x.kind === 'session_morning' && x.skipped === 'deduped'));
+
+      // 17:30 IST (12:00Z, 60 min prior) sends pre-session once; 17:35 IST (12:05Z) dedupes
+      const r1730 = await evaluateDueReminders(app.db, new Date('2026-12-14T12:00:00.000Z'), { sendEmail: mockEmail });
+      assert.ok(r1730.some((x) => x.clientId === istCid && x.kind === 'session_pre' && x.sent === true));
+      const r1735 = await evaluateDueReminders(app.db, new Date('2026-12-14T12:05:00.000Z'), { sendEmail: mockEmail });
+      assert.ok(r1735.some((x) => x.clientId === istCid && x.kind === 'session_pre' && x.skipped === 'deduped'));
+
+      // 20:30 IST (15:00Z, 2h after scheduled) sends missed-session once; 20:35 IST (15:05Z) dedupes
+      const r2030 = await evaluateDueReminders(app.db, new Date('2026-12-14T15:00:00.000Z'), { sendEmail: mockEmail });
+      assert.ok(r2030.some((x) => x.clientId === istCid && x.kind === 'missed_followup' && x.sent === true));
+      const r2035 = await evaluateDueReminders(app.db, new Date('2026-12-14T15:05:00.000Z'), { sendEmail: mockEmail });
+      assert.ok(r2035.some((x) => x.clientId === istCid && x.kind === 'missed_followup' && x.skipped === 'deduped'));
+
+      assert.equal(sentEvents.length, 3, 'Expected exactly 3 emails (morning, pre, missed) across six 5-minute ticks');
     } finally {
       app.server.closeAllConnections?.();
       app.server.close();

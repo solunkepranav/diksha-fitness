@@ -42,7 +42,7 @@ async function ensureAdminFromEnv(db) {
     `INSERT INTO users (id, role, email, password_hash, name, timezone, email_verified, must_reset_password, is_sample, created_at, updated_at)
      VALUES (?, 'admin', ?, ?, ?, 'Asia/Kolkata', 1, 0, 0, ?, ?)
      ON CONFLICT (id) DO NOTHING`,
-    [id, email, hashPassword(password), process.env.ADMIN_NAME || 'Diksha Verma', now, now]
+    [id, email, hashPassword(password), process.env.ADMIN_NAME || 'Diksha', now, now]
   );
 
   return id;

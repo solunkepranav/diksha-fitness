@@ -134,7 +134,7 @@ async function runDeviceFlow(browser, baseUrl, deviceName, email) {
   await page.fill('#ob-telephone', '9820012345');
   await page.fill('#ob-dob', '1995-08-12');
   await page.fill('#ob-height', '163 cm');
-  await page.fill('#ob-address', 'Baner, Pune');
+  await page.fill('#ob-address', 'Neighborhood A');
   await page.fill('#ob-ec-name', 'Asha Deshmukh');
   await page.fill('#ob-ec-rel', 'Mother');
   await page.fill('#ob-ec-phone', '9820012346');

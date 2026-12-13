@@ -15,7 +15,7 @@ async function seedDemoDataIfEnabled(db) {
     const nowIso = new Date().toISOString();
     await db.run(
       `INSERT INTO users (id, role, email, password_hash, name, timezone, email_verified, must_reset_password, is_sample, created_at, updated_at)
-       VALUES ('admin-diksha', 'admin', ?, ?, 'Diksha Verma', 'Asia/Kolkata', 1, 0, 1, ?, ?)
+       VALUES ('admin-diksha', 'admin', ?, ?, 'Diksha', 'Asia/Kolkata', 1, 0, 1, ?, ?)
        ON CONFLICT (id) DO NOTHING`,
       [demoAdminEmail, hashPassword(demoAdminPass), nowIso, nowIso]
     );
@@ -47,11 +47,11 @@ async function seedDemoDataIfEnabled(db) {
         height: '164 cm',
         emergencyContact: 'Rajesh Sharma',
         relationship: 'Spouse',
-        address: '402, Hillview Residency, Pune',
+        address: '402, Hillview Residency',
         phone: '+91 98204 51199',
         physician: 'Dr. Kavita Deshmukh',
         specialty: 'General Medicine',
-        physicianAddress: 'Sahyadri Clinic, Pune',
+        physicianAddress: 'Sahyadri Clinic',
         physicianPhone: '+91 20 2553 8810',
         underDoctorsCare: 'No',
         lastPhysicalExam: '2026-06-20',
@@ -122,11 +122,11 @@ async function seedDemoDataIfEnabled(db) {
         height: '176 cm',
         emergencyContact: 'Sneha Kulkarni',
         relationship: 'Sister',
-        address: '18, Baner Road, Pune',
+        address: '18, West Street',
         phone: '+91 97650 11299',
         physician: 'Dr. Arvind Joshi',
         specialty: 'Cardiology',
-        physicianAddress: 'Deenanath Clinic, Pune',
+        physicianAddress: 'City Health Clinic',
         physicianPhone: '+91 20 2544 1020',
         underDoctorsCare: 'Yes',
         underDoctorsCareExplain: 'Annual BP review; cleared for moderate resistance training.',

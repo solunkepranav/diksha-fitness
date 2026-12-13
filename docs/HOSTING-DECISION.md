@@ -1,23 +1,33 @@
-# Hosting & Persistence Verification (Phase 6)
+# Hosting & Persistence Verification (Phase 6 & Free Reminder Scheduling)
 
 Verified on `https://diksha-fitness.vercel.app` (`2026-12-13`).
 
 ## Live Verification Results (`https://diksha-fitness.vercel.app`)
 1. `GET /api/health` → `200 OK` (`{"ok":true,"dialect":"postgres","today":"2026-12-13"}`)
-2. `POST /api/auth/signup` → `201 Created` (new client created)
+2. `POST /api/auth/signup` → `201 Created`
 3. `POST /api/auth/login` → `200 OK` (`role: "client"`, `userIdMatch: true`)
-4. `POST /api/clients/:id/checklist/toggle` → `200 OK`, confirmed persisted on subsequent `GET /api/me` (`persistedDone: true`)
-5. `PUT /api/clients/:id/reminder-preferences` → `200 OK`, confirmed persisted on subsequent `GET /api/me` (`morningTime: "06:30"`, `preSessionMin: 30`)
-6. `DELETE /api/clients/:id` → `200 OK` (temporary verification account cleanly erased)
+4. `POST /api/clients/:id/checklist/toggle` → `200 OK`, confirmed persisted on `GET /api/me`
+5. `PUT /api/clients/:id/reminder-preferences` → `200 OK`, confirmed persisted on `GET /api/me`
+6. `DELETE /api/clients/:id` → `200 OK` (temporary verification account cleaned up)
 
 ## Hosting Options Comparison
 - **Option (A) — Render / Railway / Fly with Persistent Volume + SQLite**
-  - Uses `better-sqlite3` on a mounted disk and runs the in-process 1-minute `setInterval` reminder worker continuously (`NODE_ENV=production` without `VERCEL`).
-  - Best if exact minute-by-minute pre-session push reminders are required without an external cron service.
-- **Option (B) — Vercel Serverless + Hosted Postgres (`neon-cyan-ball`) + Scheduled Cron (Active)**
-  - **Currently active & verified** on `https://diksha-fitness.vercel.app` via `DATABASE_URL` (Neon Postgres free tier) and `vercel.json` cron (`"path": "/api/cron/reminders"`, `"schedule": "0 1 * * *"`).
-  - Zero ephemeral SQLite data loss: sign-up, sessions, checklists, measurements, and reminder preferences persist across cold starts.
-  - **Trade-off to note**: Vercel Hobby crons run once daily (`0 1 * * *`), whereas pre-session reminders (`30`/`60`/`120` min before a session) need either an always-on worker (Option A) or a 1-minute external scheduler (e.g., Upstash QStash / GitHub Actions / cron-job.org) calling `GET /api/cron/reminders` with `Authorization: Bearer $CRON_SECRET`.
+  - Uses `better-sqlite3` on a mounted disk and runs the in-process 1-minute `setInterval` reminder worker continuously.
+- **Option (B) — Vercel Serverless + Neon Postgres (`neon-cyan-ball`) + 5-Minute External Cron (Selected)**
+  - Runs on Vercel free tier with Neon Postgres (`DATABASE_URL`) and zero ephemeral-disk data loss.
+  - `GET /api/cron/reminders` is protected by `Authorization: Bearer <CRON_SECRET>` and uses a 10-minute catch-up window + `reminder_log` deduplication (`ON CONFLICT DO NOTHING`) so calling it every **5 minutes** is safe and idempotent.
+  - Lightweight 5-minute runs only evaluate due reminders and past sessions; weekly goal closing and leaderboard recalculation run automatically during the `01:00–01:15 UTC` daily window (or when `?full=1` is passed).
 
-## Recommendation
-Keep **Option (B) (Vercel + Neon Postgres)** since zero data loss is already verified in production and hosting cost is \$0; add a lightweight free 5–15 minute external cron trigger to `/api/cron/reminders` (or switch to Option A later) if real-time minute-level pre-session alerts are needed before sessions.
+## Free 5-Minute Reminder Scheduler Setup (Recommended for Vercel Hobby)
+
+Vercel Hobby limits built-in `vercel.json` crons to once per day (`0 1 * * *`). To trigger morning, pre-session, and missed-session reminders within 5 minutes of their exact `Asia/Kolkata` schedule at **$0/month**, configure either option below:
+
+### Option 1: cron-job.org (Free)
+1. Sign up at `https://cron-job.org` and click **Create cronjob**.
+2. Set **URL** to `https://diksha-fitness.vercel.app/api/cron/reminders`.
+3. Set **Execution schedule** to **Every 5 minutes** (`*/5 * * * *`), timezone `Asia/Kolkata`.
+4. Under **Advanced → Headers**, add header `Authorization` with value `Bearer <your CRON_SECRET from Vercel env>`.
+5. Save and verify the HTTP `200` response (`{"ok":true,"dialect":"postgres",...}`).
+
+### Option 2: GitHub Actions Schedule (Free on Public/Private Repo Quotas)
+Create `.github/workflows/reminders-cron.yml` in the repository with a `schedule: - cron: '*/5 * * * *'` job that sends `curl -fsS -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" https://diksha-fitness.vercel.app/api/cron/reminders`. Note that GitHub Actions `schedule` can lag 3–10 minutes during busy hours; the 10-minute idempotent catch-up window handles this without missing or duplicating reminders.

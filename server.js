@@ -97,7 +97,7 @@ function loadQuotes() {
   } catch {
     // fallback
   }
-  return [{ text: 'Discipline is choosing between what you want now and what you want most.', author: 'Diksha Studio' }];
+  return [{ text: 'Discipline is choosing between what you want now and what you want most.', author: 'Daily Training Note' }];
 }
 
 function getDailyQuote() {
@@ -237,12 +237,17 @@ function stripAdminOnlyFields(client) {
 async function createApp(dbOptions = {}) {
   const { db, dialect, dataDir, dbPath, backupDatabase } = await initDb(dbOptions);
 
-  async function runCronMaintenance() {
-    const reminders = await evaluateDueReminders(db, new Date(), { quote: getDailyQuote() });
+  async function runCronMaintenance(opts = {}) {
+    const reminders = await evaluateDueReminders(db, new Date(), { quote: getDailyQuote(), windowMinutes: 10 });
     await markPastSessionsMissed(db);
-    const weeklyAwards = await closeWeeklyGoals(db);
-    await recalculateLeaderboards(db);
-    await backupDatabase();
+    let weeklyAwards = [];
+    const utcNow = new Date();
+    const isNightlyWindow = utcNow.getUTCHours() === 1 && utcNow.getUTCMinutes() < 15;
+    if (opts.full || dialect === 'sqlite' || isNightlyWindow) {
+      weeklyAwards = await closeWeeklyGoals(db);
+      await recalculateLeaderboards(db);
+      await backupDatabase();
+    }
     return { ok: true, dialect, remindersCount: reminders.length, weeklyAwardsCount: weeklyAwards.length };
   }
 
@@ -300,7 +305,7 @@ async function createApp(dbOptions = {}) {
           } else if (process.env.NODE_ENV === 'production') {
             return sendJson(res, 401, { error: 'CRON_SECRET not configured' });
           }
-          const summary = await runCronMaintenance();
+          const summary = await runCronMaintenance({ full: urlObj.searchParams.get('full') === '1' });
           return sendJson(res, 200, summary);
         }
 
