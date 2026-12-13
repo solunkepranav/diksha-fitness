@@ -110,7 +110,7 @@ function openBadgeDetail(badge) {
   state.selectedBadge = badge;
   const tierRoman = ['I', 'II', 'III', 'IV'][Math.max(0, (badge.tier || 1) - 1)] || 'I';
   $('#bd-category').textContent = `${badge.category} · TIER ${tierRoman}`;
-  $('#bd-artwork').innerHTML = renderBadgeSvg(badge, false);
+  $('#bd-artwork').innerHTML = renderBadgeSvg(badge, true);
   $('#bd-name').textContent = badge.name;
   $('#bd-desc').textContent = badge.description;
   $('#bd-how-label').textContent = badge.earned && badge.earnedAt
@@ -729,6 +729,29 @@ export function renderClientDashboard() {
     try { dismissed = localStorage.getItem(`diksha_push_banner_dismissed_${client.id}`) === '1'; } catch {}
     const shouldShowPushBanner = rp.channel === 'push' && !rp.hasPushSubscription && ageHours >= 24 && !dismissed;
     pushBanner.classList.toggle('hidden', !shouldShowPushBanner);
+  }
+
+  const coachRemBox = $('#cd-coach-reminders-box');
+  if (coachRemBox) {
+    const rems = client.recentReminders || [];
+    coachRemBox.classList.toggle('hidden', rems.length === 0);
+    if (rems.length > 0) {
+      coachRemBox.innerHTML = `
+        <div class="panel-head" style="margin-bottom:0.5rem;">
+          <strong>Reminders from Diksha</strong>
+        </div>
+        ${rems
+          .slice(0, 3)
+          .map(
+            (r) => `
+          <div class="med-kv">
+            <span>${escapeHtml(r.sent_at ? r.sent_at.slice(0, 16).replace('T', ' ') : '')} · ${escapeHtml(String(r.channel || '').toUpperCase())}</span>
+            <strong>${escapeHtml(r.title)}${r.body ? ` — ${escapeHtml(r.body)}` : ''}</strong>
+          </div>`
+          )
+          .join('')}
+      `;
+    }
   }
 
   const calLink = $('#btn-add-to-calendar');

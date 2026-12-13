@@ -1287,17 +1287,36 @@ async function createApp(dbOptions = {}) {
           if (adminNudgeMatch && req.method === 'POST') {
             const clientId = decodeURIComponent(adminNudgeMatch[1]);
             const { kind } = await readBody(req);
-            const result = await sendReminderToClient(db, clientId, kind || 'session_morning', { quote: getDailyQuote() });
+            const useKind = kind || 'session_morning';
+            const result = await sendReminderToClient(db, clientId, useKind, { quote: getDailyQuote() });
             if (!result) return sendJson(res, 404, { error: 'Client not found' });
+            let inAppSaved = false;
+            if (!result.sent) {
+              const titleMap = {
+                session_morning: 'Reminder from Diksha: check today’s session',
+                session_pre: 'Reminder from Diksha: session coming up soon',
+                missed_followup: 'Diksha checked in: let’s reschedule your session',
+                rest_day: 'Rest-day mobility reminder from Diksha',
+              };
+              const inAppTitle = titleMap[useKind] || 'Reminder from Diksha';
+              const inAppBody = 'Open Today to view your session plan.';
+              await db.run(
+                `INSERT INTO reminder_log (id, client_id, session_id, kind, channel, sent_at, title, body, status, error, provider_message_id)
+                 VALUES (?, ?, ?, ?, 'in_app', ?, ?, ?, 'sent', '', '')
+                 ON CONFLICT (client_id, session_id, kind, channel) DO UPDATE SET sent_at = excluded.sent_at, title = excluded.title, body = excluded.body, status = 'sent'`,
+                [`remlog-${randomToken(6)}`, clientId, `nudge:${new Date().toISOString().slice(0, 10)}`, useKind, new Date().toISOString(), inAppTitle, inAppBody]
+              );
+              inAppSaved = true;
+            }
             await writeAuditLog(db, {
               actorId: session.userId,
               actorRole: 'admin',
               action: 'ADMIN_SEND_NUDGE',
               targetClientId: clientId,
-              meta: { kind: kind || 'session_morning', result },
+              meta: { kind: useKind, result, inAppSaved },
               ip,
             });
-            return sendJson(res, 200, result);
+            return sendJson(res, 200, { ...result, inAppSaved });
           }
 
           const adminViewMatch = pathname.match(/^\/api\/admin\/clients\/([^/]+)$/);

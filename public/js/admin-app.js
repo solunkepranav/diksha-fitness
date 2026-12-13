@@ -918,7 +918,14 @@ export function initAdminApp() {
         body: JSON.stringify({ kind }),
       });
       await loadAdminReminderLog(state.selectedAdminClientId);
-      showToast('NUDGE SENT', out.sent ? `Delivered via ${out.channel}.` : `Skipped (${out.skipped || out.error || 'already sent'}).`);
+      showToast(
+        'NUDGE SENT',
+        out.sent
+          ? `Delivered via ${out.channel}.`
+          : out.inAppSaved
+            ? `Saved in-app on Today (${out.skipped || 'push not subscribed'}).`
+            : `Skipped (${out.skipped || out.error || 'already sent'}).`
+      );
     } catch (err) {
       showToast('ERROR', err.message);
     }

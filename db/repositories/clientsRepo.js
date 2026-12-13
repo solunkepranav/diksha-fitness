@@ -292,6 +292,10 @@ async function getClientFull(db, clientId) {
 
   const remPrefs = (await db.get('SELECT * FROM reminder_preferences WHERE client_id = ?', [clientId])) || {};
   const pushCountRow = await db.get('SELECT COUNT(*) AS cnt FROM push_subscriptions WHERE client_id = ?', [clientId]);
+  const recentReminders = await db.all(
+    "SELECT id, kind, channel, sent_at, title, body, status FROM reminder_log WHERE client_id = ? AND status IN ('sent', 'delivered', 'read') ORDER BY sent_at DESC LIMIT 5",
+    [clientId]
+  );
   const trainerWhatsapp = process.env.TRAINER_WHATSAPP || '';
   const { badges } = await evaluateBadges(db, clientId);
 
@@ -370,6 +374,7 @@ async function getClientFull(db, clientId) {
       league: row.league,
     },
     badges,
+    recentReminders,
     reminderPreferences: {
       channel: remPrefs.channel || (remPrefs.push_enabled !== 0 ? 'push' : remPrefs.email_enabled ? 'email' : 'none'),
       pushEnabled: remPrefs.push_enabled !== 0,
