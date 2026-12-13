@@ -2596,6 +2596,33 @@ async function runTests() {
       fs.rmSync(s17Dir, { recursive: true, force: true });
       process.env = prevEnv;
     }
+
+    // Nodemailer SMTP transport configuration (465 SSL vs 587 STARTTLS, timeouts, UTF-8 subject)
+    {
+      const prevM = { ...process.env };
+      const { createSmtpTransport, getMailConfig, sendTransactionalEmail } = require('../lib/mail');
+      process.env.SMTP_HOST = 'smtp.gmail.com';
+      process.env.SMTP_PORT = '465';
+      process.env.SMTP_USER = 'studio@gmail.com';
+      process.env.SMTP_PASS = 'abcd1234efgh5678';
+      process.env.MAIL_FROM = 'Diksha Studio <studio@gmail.com>';
+      const t465 = createSmtpTransport(getMailConfig());
+      assert.equal(t465.options.secure, true);
+      assert.equal(t465.options.connectionTimeout, 10000);
+
+      process.env.SMTP_PORT = '587';
+      const t587 = createSmtpTransport(getMailConfig());
+      assert.equal(t587.options.secure, false, 'Port 587 must use STARTTLS (secure=false)');
+
+      let capturedMail = null;
+      const sendRes = await sendTransactionalEmail(
+        { to: 'client@example.com', subject: 'नमस्ते — Verify Email', text: 'Body', html: '<p>Body</p>' },
+        { createTransport: () => ({ sendMail: async (m) => { capturedMail = m; return { messageId: 'nm-1' }; } }) }
+      );
+      assert.equal(sendRes.ok, true);
+      assert.equal(capturedMail.subject, 'नमस्ते — Verify Email');
+      process.env = prevM;
+    }
   }
 
   console.log('ALL_PHASES_0_TO_7_TESTS_PASSED');

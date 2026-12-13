@@ -6,7 +6,24 @@ Diksha Studio sends verification links (`/verify-email`), password-reset links (
 
 ---
 
-## Option A: Resend (Recommended)
+## Option 1: Free Gmail SMTP (Recommended to start)
+
+1. Create a dedicated Gmail account for the studio (e.g., `dikshafitness161@gmail.com`).
+2. Turn on **2-Step Verification** in **Google Account → Security**.
+3. Under **2-Step Verification → App passwords**, generate a 16-character App Password.
+4. Set these environment variables in Vercel (**Production** & **Preview**):
+   ```bash
+   SMTP_HOST=smtp.gmail.com
+   SMTP_PORT=465
+   SMTP_USER=dikshafitness161@gmail.com
+   SMTP_PASS=<16-char-app-password-without-spaces>
+   MAIL_FROM=Diksha Studio <dikshafitness161@gmail.com>
+   ```
+   > **Note:** Gmail caps free-account sending around 500 emails/day, and emails show the Gmail address as the sender. Keep the App Password only in Vercel environment settings.
+
+---
+
+## Option 2: Resend (Custom Domain)
 
 1. **Create a Resend account** at [resend.com](https://resend.com).
 2. **Add your domain** (e.g., `dikshafit.com` or `mail.dikshafit.com`) under **Domains → Add Domain**.
