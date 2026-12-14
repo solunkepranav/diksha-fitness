@@ -12,8 +12,8 @@ import {
   state,
   syncHistory,
   transitionUi,
-} from './core.js?v=11';
-import { renderWeightChart } from './weight-chart.js?v=11';
+} from './core.js?v=12';
+import { renderWeightChart } from './weight-chart.js?v=12';
 
 let clientWired = false;
 let obLauncher = null;
@@ -207,7 +207,10 @@ const DEFAULT_EXERCISE_VIDEOS = {
 function parseYouTubeEmbed(url) {
   if (!url) return null;
   const ytMatch = url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/|youtube\.com\/shorts\/)([a-zA-Z0-9_-]{6,})/);
-  if (ytMatch) return `https://www.youtube.com/embed/${ytMatch[1]}?rel=0&modestbranding=1`;
+  if (ytMatch) {
+    const id = ytMatch[1];
+    return `https://www.youtube.com/embed/${id}?autoplay=1&mute=1&loop=1&playlist=${id}&playsinline=1&rel=0&modestbranding=1`;
+  }
   return null;
 }
 

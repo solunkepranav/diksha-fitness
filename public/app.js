@@ -14,7 +14,7 @@ import {
   state,
   syncHistory,
   transitionUi,
-} from './js/core.js?v=11';
+} from './js/core.js?v=12';
 
 let landingMod = null;
 let authMod = null;
