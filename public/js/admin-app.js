@@ -10,8 +10,8 @@ import {
   registerModalCloser,
   showToast,
   state,
-} from './core.js?v=10';
-import { renderWeightChart } from './weight-chart.js?v=10';
+} from './core.js?v=11';
+import { renderWeightChart } from './weight-chart.js?v=11';
 
 let adminWired = false;
 let adminLeads = [];

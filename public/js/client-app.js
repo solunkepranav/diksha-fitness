@@ -12,8 +12,8 @@ import {
   state,
   syncHistory,
   transitionUi,
-} from './core.js?v=10';
-import { renderWeightChart } from './weight-chart.js?v=10';
+} from './core.js?v=11';
+import { renderWeightChart } from './weight-chart.js?v=11';
 
 let clientWired = false;
 let obLauncher = null;
@@ -184,10 +184,30 @@ function urlBase64ToUint8Array(base64String) {
   return arr;
 }
 
+const DEFAULT_EXERCISE_VIDEOS = {
+  'Goblet Squats': 'https://www.youtube.com/watch?v=lRYBbchqxtI',
+  'Romanian Deadlifts': 'https://www.youtube.com/watch?v=hu3jRvTc_po',
+  'Reverse Lunges': 'https://www.youtube.com/watch?v=TI2U-RfbALY',
+  'Plank Shoulder Taps': 'https://www.youtube.com/watch?v=eyeuugrpLYA',
+  'Incline Push-Ups': 'https://www.youtube.com/watch?v=NEdo_I3OuVk',
+  'Single-Arm Dumbbell Row': 'https://www.youtube.com/watch?v=i9BJwVCK5VQ',
+  'Overhead Arnold Press': 'https://www.youtube.com/watch?v=AjB-UXErljM',
+  'Dead Bug Core Control': 'https://www.youtube.com/watch?v=o4GKiEoYClI',
+  'Kettlebell Swings': 'https://www.youtube.com/watch?v=bDCeXbMJVNs',
+  'Low-Impact Step Burpees': 'https://www.youtube.com/watch?v=2ePtlnzct3I',
+  'Mountain Climbers': 'https://www.youtube.com/watch?v=7W4JEfEKuC4',
+  'Hollow Hold': 'https://www.youtube.com/watch?v=KgkU7yAEW90',
+  'Hip Thrusts': 'https://www.youtube.com/watch?v=7oZ_S73UdXU',
+  'Sumo Squat Pulses': 'https://www.youtube.com/watch?v=7efNOmA0ClA',
+  'Side Plank Reach-Throughs': 'https://www.youtube.com/watch?v=-ruAdV34H54',
+  'Thoracic Flow & Stretch': 'https://www.youtube.com/watch?v=hhvHpsxKjXw',
+  'Thoracic & Hip Mobility': 'https://www.youtube.com/watch?v=hhvHpsxKjXw',
+};
+
 function parseYouTubeEmbed(url) {
   if (!url) return null;
-  const ytMatch = url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/)([a-zA-Z0-9_-]{6,})/);
-  if (ytMatch) return `https://www.youtube.com/embed/${ytMatch[1]}?rel=0`;
+  const ytMatch = url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/|youtube\.com\/shorts\/)([a-zA-Z0-9_-]{6,})/);
+  if (ytMatch) return `https://www.youtube.com/embed/${ytMatch[1]}?rel=0&modestbranding=1`;
   return null;
 }
 
@@ -203,7 +223,7 @@ function renderWorkoutClip(exercise, sessionClipUrl) {
   activeName.textContent = `${exercise.name} (${exercise.sets})`;
   cueText.textContent = exercise.cue || 'Controlled tempo · Full range of motion.';
 
-  const urlToUse = exercise.clipUrl || sessionClipUrl || '';
+  const urlToUse = exercise.clipUrl || sessionClipUrl || DEFAULT_EXERCISE_VIDEOS[exercise.name] || '';
   const ytUrl = parseYouTubeEmbed(urlToUse);
 
   if (ytUrl) {
@@ -708,7 +728,11 @@ export function renderClientDashboard() {
       .join('');
   }
 
-  const hasClipVideo = Boolean(session.plan?.clipUrl || session.clipUrl);
+  const hasClipVideo = Boolean(
+    session.plan?.clipUrl ||
+      session.clipUrl ||
+      exercises.some((ex) => ex.clipUrl || DEFAULT_EXERCISE_VIDEOS[ex.name])
+  );
   $('#btn-start-warmup-clip')?.classList.toggle('hidden', !hasClipVideo);
 
   const rp = client.reminderPreferences || {};

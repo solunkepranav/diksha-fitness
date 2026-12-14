@@ -8,8 +8,8 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/icons/icon-192.svg" />
   <link rel="preload" as="font" type="font/woff2" href="/fonts/plus-jakarta-sans-latin.woff2" crossorigin />
-  <script src="/js/route-hint.js?v=10"></script>
-  <link rel="stylesheet" href="/styles.css?v=10" />
+  <script src="/js/route-hint.js?v=11"></script>
+  <link rel="stylesheet" href="/styles.css?v=11" />
 </head>
 <body>
   <!-- Persistent Top Navigation -->
@@ -468,10 +468,10 @@
               </div>
               <div class="clip-stage" id="clip-stage">
                 <canvas id="workout-clip-canvas" width="560" height="300"></canvas>
-                <iframe id="workout-clip-iframe" class="hidden" title="Guided workout clip" allowfullscreen></iframe>
+                <iframe id="workout-clip-iframe" class="hidden" title="Guided workout clip" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
                 <video id="workout-clip-video" class="hidden" controls playsinline loop muted></video>
-                <div class="clip-overlay-cue" id="clip-cue-text">Chest proud, knees track toes.</div>
               </div>
+              <div class="clip-overlay-cue" id="clip-cue-text">Chest proud, knees track toes.</div>
               <div class="clip-controls-row" id="cd-exercise-buttons"></div>
             </div>
 
@@ -1377,7 +1377,7 @@
     </div>
   </footer>
 
-  <script type="module" src="/motion.js?v=10"></script>
-  <script type="module" src="/app.js?v=10"></script>
+  <script type="module" src="/motion.js?v=11"></script>
+  <script type="module" src="/app.js?v=11"></script>
 </body>
 </html>

@@ -51,10 +51,10 @@ function buildDefaultRecurringPlan(preferredTime = '07:00 AM', timezone = 'Asia/
       location: 'Diksha Studio',
       notes: 'Keep core braced on goblet squats. Rest 45s between supersets.',
       exercises: [
-        { id: 'ex-1', name: 'Goblet Squats', sets: '4 × 12 reps', clipPreset: 'squat-lunge', cue: 'Chest proud, knees track toes, 3-sec descent.' },
-        { id: 'ex-2', name: 'Romanian Deadlifts', sets: '3 × 12 reps', clipPreset: 'hinge-row', cue: 'Hinge hips back, soft knees, flat spine.' },
-        { id: 'ex-3', name: 'Reverse Lunges', sets: '3 × 10/leg', clipPreset: 'squat-lunge', cue: 'Drive cleanly through the front heel.' },
-        { id: 'ex-4', name: 'Plank Shoulder Taps', sets: '3 × 30 sec', clipPreset: 'core-plank', cue: 'Lock pelvis still; zero hip sway.' },
+        { id: 'ex-1', name: 'Goblet Squats', sets: '4 × 12 reps', clipPreset: 'squat-lunge', clipUrl: 'https://www.youtube.com/watch?v=lRYBbchqxtI', cue: 'Chest proud, knees track toes, 3-sec descent.' },
+        { id: 'ex-2', name: 'Romanian Deadlifts', sets: '3 × 12 reps', clipPreset: 'hinge-row', clipUrl: 'https://www.youtube.com/watch?v=hu3jRvTc_po', cue: 'Hinge hips back, soft knees, flat spine.' },
+        { id: 'ex-3', name: 'Reverse Lunges', sets: '3 × 10/leg', clipPreset: 'squat-lunge', clipUrl: 'https://www.youtube.com/watch?v=TI2U-RfbALY', cue: 'Drive cleanly through the front heel.' },
+        { id: 'ex-4', name: 'Plank Shoulder Taps', sets: '3 × 30 sec', clipPreset: 'core-plank', clipUrl: 'https://www.youtube.com/watch?v=eyeuugrpLYA', cue: 'Lock pelvis still; zero hip sway.' },
       ],
     },
     {
@@ -67,10 +67,10 @@ function buildDefaultRecurringPlan(preferredTime = '07:00 AM', timezone = 'Asia/
       location: 'Diksha Studio',
       notes: 'Controlled eccentric phase; focus on scapular retraction.',
       exercises: [
-        { id: 'ex-1', name: 'Incline Push-Ups', sets: '4 × 10 reps', clipPreset: 'push-press', cue: 'Elbows at 45°, full chest reach.' },
-        { id: 'ex-2', name: 'Single-Arm Dumbbell Row', sets: '4 × 12/side', clipPreset: 'hinge-row', cue: 'Pull elbow toward hip pocket, pause at top.' },
-        { id: 'ex-3', name: 'Overhead Arnold Press', sets: '3 × 12 reps', clipPreset: 'push-press', cue: 'Ribs tucked, smooth overhead lockout.' },
-        { id: 'ex-4', name: 'Dead Bug Core Control', sets: '3 × 12 reps', clipPreset: 'core-plank', cue: 'Press lower back gently into mat.' },
+        { id: 'ex-1', name: 'Incline Push-Ups', sets: '4 × 10 reps', clipPreset: 'push-press', clipUrl: 'https://www.youtube.com/watch?v=NEdo_I3OuVk', cue: 'Elbows at 45°, full chest reach.' },
+        { id: 'ex-2', name: 'Single-Arm Dumbbell Row', sets: '4 × 12/side', clipPreset: 'hinge-row', clipUrl: 'https://www.youtube.com/watch?v=i9BJwVCK5VQ', cue: 'Pull elbow toward hip pocket, pause at top.' },
+        { id: 'ex-3', name: 'Overhead Arnold Press', sets: '3 × 12 reps', clipPreset: 'push-press', clipUrl: 'https://www.youtube.com/watch?v=AjB-UXErljM', cue: 'Ribs tucked, smooth overhead lockout.' },
+        { id: 'ex-4', name: 'Dead Bug Core Control', sets: '3 × 12 reps', clipPreset: 'core-plank', clipUrl: 'https://www.youtube.com/watch?v=o4GKiEoYClI', cue: 'Press lower back gently into mat.' },
       ],
     },
     {
@@ -83,10 +83,10 @@ function buildDefaultRecurringPlan(preferredTime = '07:00 AM', timezone = 'Asia/
       location: 'Diksha Studio',
       notes: 'Keep heart rate steady; hydrate every 10 minutes.',
       exercises: [
-        { id: 'ex-1', name: 'Kettlebell Swings', sets: '4 × 15 reps', clipPreset: 'hinge-row', cue: 'Snap hips crisply; arms act as ropes.' },
-        { id: 'ex-2', name: 'Low-Impact Step Burpees', sets: '3 × 10 reps', clipPreset: 'hiit-burpee', cue: 'Braced plank, crisp stand-up.' },
-        { id: 'ex-3', name: 'Mountain Climbers', sets: '3 × 35 sec', clipPreset: 'hiit-burpee', cue: 'Hands stacked under shoulders, steady rhythm.' },
-        { id: 'ex-4', name: 'Hollow Hold', sets: '3 × 25 sec', clipPreset: 'core-plank', cue: 'Chin slightly tucked, breathe steadily.' },
+        { id: 'ex-1', name: 'Kettlebell Swings', sets: '4 × 15 reps', clipPreset: 'hinge-row', clipUrl: 'https://www.youtube.com/watch?v=bDCeXbMJVNs', cue: 'Snap hips crisply; arms act as ropes.' },
+        { id: 'ex-2', name: 'Low-Impact Step Burpees', sets: '3 × 10 reps', clipPreset: 'hiit-burpee', clipUrl: 'https://www.youtube.com/watch?v=2ePtlnzct3I', cue: 'Braced plank, crisp stand-up.' },
+        { id: 'ex-3', name: 'Mountain Climbers', sets: '3 × 35 sec', clipPreset: 'hiit-burpee', clipUrl: 'https://www.youtube.com/watch?v=7W4JEfEKuC4', cue: 'Hands stacked under shoulders, steady rhythm.' },
+        { id: 'ex-4', name: 'Hollow Hold', sets: '3 × 25 sec', clipPreset: 'core-plank', clipUrl: 'https://www.youtube.com/watch?v=KgkU7yAEW90', cue: 'Chin slightly tucked, breathe steadily.' },
       ],
     },
     {
@@ -99,10 +99,10 @@ function buildDefaultRecurringPlan(preferredTime = '07:00 AM', timezone = 'Asia/
       location: 'Diksha Studio',
       notes: 'Finish with 8 minutes of hip flexor & thoracic decompression.',
       exercises: [
-        { id: 'ex-1', name: 'Hip Thrusts', sets: '4 × 15 reps', clipPreset: 'hinge-row', cue: 'Pause 2 sec at peak contraction.' },
-        { id: 'ex-2', name: 'Sumo Squat Pulses', sets: '3 × 15 reps', clipPreset: 'squat-lunge', cue: 'Wide stance, upright torso.' },
-        { id: 'ex-3', name: 'Side Plank Reach-Throughs', sets: '3 × 10/side', clipPreset: 'core-plank', cue: 'Lift bottom hip high.' },
-        { id: 'ex-4', name: 'Thoracic Flow & Stretch', sets: '2 × 4 min', clipPreset: 'core-plank', cue: 'Slow nasal inhales, long exhales.' },
+        { id: 'ex-1', name: 'Hip Thrusts', sets: '4 × 15 reps', clipPreset: 'hinge-row', clipUrl: 'https://www.youtube.com/watch?v=7oZ_S73UdXU', cue: 'Pause 2 sec at peak contraction.' },
+        { id: 'ex-2', name: 'Sumo Squat Pulses', sets: '3 × 15 reps', clipPreset: 'squat-lunge', clipUrl: 'https://www.youtube.com/watch?v=7efNOmA0ClA', cue: 'Wide stance, upright torso.' },
+        { id: 'ex-3', name: 'Side Plank Reach-Throughs', sets: '3 × 10/side', clipPreset: 'core-plank', clipUrl: 'https://www.youtube.com/watch?v=-ruAdV34H54', cue: 'Lift bottom hip high.' },
+        { id: 'ex-4', name: 'Thoracic Flow & Stretch', sets: '2 × 4 min', clipPreset: 'core-plank', clipUrl: 'https://www.youtube.com/watch?v=hhvHpsxKjXw', cue: 'Slow nasal inhales, long exhales.' },
       ],
     },
   ];
